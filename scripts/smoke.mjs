@@ -1,6 +1,6 @@
 import { chromium } from "playwright-core";
 import { spawn } from "node:child_process";
-import { mkdtemp, rm } from "node:fs/promises";
+import { mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { DatabaseSync } from "node:sqlite";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
@@ -167,9 +167,92 @@ try {
   await page.locator("aside").getByText("已中断").waitFor();
   assert.equal(await page.locator(".card.skipped").count(), 3);
   assert.equal(await page.locator("aside").getByText("未执行").count(), 3);
+  await page.unroute("**/api/runs");
+  await page.getByText("配置", { exact: true }).click();
+  const repo = join(dir, "sample");
+  await mkdir(join(repo, "src"), { recursive: true });
+  const file = join(repo, "src", "example.ts");
+  const original =
+    "export function demo() {\n  // TODO: test boundary\n  return 1;\n}\n";
+  await writeFile(file, original);
+  await writeFile(join(repo, ".env"), "private fixture");
+  await writeFile(join(repo, "ignored.ts"), "const ignored = 123;");
+  const picker = page.locator("input[webkitdirectory]");
+  await picker.setInputFiles(repo);
+  assert.equal(await page.locator(".file-list input").count(), 2);
+  await page.getByLabel("筛选源文件").fill("example");
+  await page.getByRole("checkbox", { name: "src/example.ts" }).click();
+  await page.getByText("预览 · src/example.ts").waitFor();
+  assert.ok(
+    await page.getByRole("checkbox", { name: "src/example.ts" }).isChecked(),
+  );
+  const sent = page.waitForRequest(
+    (req) => req.url().endsWith("/api/runs") && req.method() === "POST",
+  );
+  await page.getByText("运行审查 (1)").click();
+  const body = (await sent).postDataJSON();
+  assert.deepEqual(body.review, {
+    allowModel: false,
+    files: [{ path: "src/example.ts", text: original }],
+  });
+  await page.getByText("运行完成 · 结果已存入历史").waitFor();
+  const cite = page.locator("aside .citation").first();
+  await cite.locator("summary").click();
+  assert.match(
+    await cite.locator(".cited").innerText(),
+    /2  .*TODO: test boundary/,
+  );
+  assert.equal(await readFile(file, "utf8"), original);
+  await page.getByText("配置", { exact: true }).click();
+  await writeFile(file, original + "// changed\n");
+  await picker.setInputFiles(repo);
+  await page.getByRole("checkbox", { name: "src/example.ts" }).click();
+  await page.getByText("预览 · src/example.ts").waitFor();
+  assert.ok(
+    await page.getByRole("checkbox", { name: "src/example.ts" }).isChecked(),
+  );
+  await page.getByText("历史", { exact: true }).click();
+  await page.locator("article > details > summary").first().click();
+  const prior = page.locator("article .citation").first();
+  await prior.locator("summary").click();
+  await prior.getByText(/文件已变更/).waitFor();
+  assert.equal(await prior.locator("pre").count(), 0);
+  await page.getByText("关闭", { exact: true }).click();
+  // A model review must ask before sending any source, including repeat runs.
+  await page.route("**/api/flow", async (route) => {
+    const response = await route.fetch();
+    await route.fulfill({
+      json: { ...(await response.json()), mode: "model" },
+    });
+  });
+  let requests = 0;
+  await page.route("**/api/runs", async (route) => {
+    requests++;
+    const payload = route.request().postDataJSON();
+    assert.equal(payload.review.allowModel, true);
+    await route.fulfill({ status: 403, json: { error: "测试请求已拦截" } });
+  });
+  await page.reload();
+  await page.getByText("模型模式", { exact: true }).waitFor();
+  await picker.setInputFiles(repo);
+  await page.getByRole("checkbox", { name: "src/example.ts" }).click();
+  await page.getByText("预览 · src/example.ts").waitFor();
+  const reviewButton = page.getByText("运行审查 (1)");
+  let prompt = "";
+  page.once("dialog", async (d) => {
+    prompt = d.message();
+    await d.dismiss();
+  });
+  await reviewButton.click();
+  assert.match(prompt, /src\/example.ts/);
+  assert.equal(requests, 0);
+  page.once("dialog", (d) => d.accept());
+  await reviewButton.click();
+  await page.getByText("测试请求已拦截").waitFor();
+  assert.equal(requests, 1);
   assert.deepEqual(errors, []);
   console.log(
-    "PASS · connections, edit, persistence, execution, pagination, failed save, interrupted nodes",
+    "PASS · connections, edit, persistence, execution, pagination, failed save, interrupted nodes, read-only review, source verification, model consent",
   );
 } finally {
   await browser?.close();

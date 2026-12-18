@@ -416,3 +416,71 @@ pre {
     height: 26px;
   }
 }
+.repository {
+  border: 1px solid var(--border);
+  border-radius: 10px;
+  background: #f8f9fe;
+  padding: 12px;
+  margin-top: 14px;
+}
+.repository .line {
+  margin: 0;
+  gap: 6px;
+}
+.repository .line button {
+  color: var(--accent);
+  font-weight: 600;
+}
+.repository input[hidden] {
+  display: none;
+}
+.file-list {
+  max-height: 165px;
+  overflow: auto;
+  margin: 8px 0;
+}
+.file-list label {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  overflow-wrap: anywhere;
+  margin: 0;
+  padding: 6px 2px;
+  cursor: pointer;
+}
+.file-list input {
+  width: auto;
+  flex-shrink: 0;
+  margin: 0;
+  accent-color: var(--accent);
+}
+.repository details,
+.citation {
+  padding: 8px 0;
+}
+.repository summary,
+.citation summary {
+  font-size: 12px;
+  color: #5146dc;
+  overflow-wrap: anywhere;
+}
+.citation svg {
+  vertical-align: middle;
+}
+.citation .cited {
+  background: #e3ddff;
+  color: #392592;
+}
+.repository pre,
+.citation pre {
+  max-height: 260px;
+  overflow: auto;
+  white-space: pre;
+  tab-size: 2;
+  background: #f5f6fb;
+  color: #18233b;
+  padding: 8px;
+}
+.repository p {
+  margin-bottom: 0;
+}

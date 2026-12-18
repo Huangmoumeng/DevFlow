@@ -1,3 +1,11 @@
+import {
+  demoReview,
+  reviewInstruction,
+  modelFiles,
+  parseReview,
+  type Repository,
+  type ReviewOutput,
+} from "./repository.ts";
 import { Annotation, END, START, StateGraph } from "@langchain/langgraph";
 import { classifyFailure, ExecutionFailure } from "./failures.ts";
 import { ChatOpenAI } from "@langchain/openai";
@@ -21,7 +29,7 @@ export type Agent = (
   task: string,
   upstream: Results,
   signal: AbortSignal,
-) => Promise<string>;
+) => Promise<string | ReviewOutput>;
 
 export const demo: Agent = async (step, task, upstream, signal) => {
   await delay(600, undefined, { signal });
@@ -42,7 +50,16 @@ export const demo: Agent = async (step, task, upstream, signal) => {
   ].join("\n\n");
 };
 
-export function modelAgent(env: NodeJS.ProcessEnv = process.env): Agent {
+export function demoAgent(files?: Repository): Agent {
+  if (!files) return demo;
+  return async (step) => demoReview(files, step);
+}
+
+export function modelAgent(
+  env: NodeJS.ProcessEnv = process.env,
+  repository?: Repository,
+): Agent {
+  const files = repository && modelFiles(repository);
   const timeout = Number(env.OPENAI_TIMEOUT_MS || 60000);
   if (!Number.isInteger(timeout) || timeout < 1 || timeout > 180000)
     throw new ExecutionFailure("invalid_timeout");
@@ -69,9 +86,10 @@ export function modelAgent(env: NodeJS.ProcessEnv = process.env): Agent {
               "你是软件研发团队的" +
                 step.label +
                 "。请用中文作答。只输出方案或代码草案，不能声称已运行代码。" +
-                step.prompt,
+                step.prompt +
+                (repository ? "\n" + reviewInstruction : ""),
             ],
-            ["human", JSON.stringify({ task, upstream })],
+            ["human", JSON.stringify({ task, upstream, files })],
           ],
         ],
         { signal: requestSignal },
@@ -84,7 +102,9 @@ export function modelAgent(env: NodeJS.ProcessEnv = process.env): Agent {
         throw new ExecutionFailure("truncated", step.id);
       if (typeof reply?.text !== "string" || !reply.text.trim())
         throw new ExecutionFailure("empty_response", step.id);
-      return reply.text;
+      return repository
+        ? parseReview(repository, reply.text, step.id)
+        : reply.text;
     } catch (error) {
       throw classifyFailure(error, requestSignal, step.id);
     }
@@ -109,10 +129,11 @@ export async function execute(
         const inputs = Object.fromEntries(
           parents.get(step.id)!.map((id) => [id, results[id]]),
         );
-        const text = await agent(step, flow.task, inputs, signal);
+        const output = await agent(step, flow.task, inputs, signal);
         signal.throwIfAborted();
-        emit({ type: "done", id: step.id, text });
-        return { results: { [step.id]: text } };
+        const result = typeof output === "string" ? { text: output } : output;
+        emit({ type: "done", id: step.id, ...result });
+        return { results: { [step.id]: result.text } };
       },
     ]),
   );

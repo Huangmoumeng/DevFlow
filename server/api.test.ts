@@ -587,3 +587,129 @@ test("unversioned SQLite documents remain readable and new writes use v1", async
     db.close();
   }
 });
+
+const source = {
+  path: "src/example.ts",
+  text: "// private source marker\r\n// TODO: verify input\r\nreturn 2;",
+};
+
+test("read-only demo verifies line numbers and keeps source out of stored documents", async (t) => {
+  const api = await setup(t);
+  const request = { ...flow, review: { files: [source], allowModel: false } };
+  assert.equal((await api.request("flow", "PUT", request)).status, 200);
+  const events = await savedEvents(await api.request("runs", "POST", request));
+  const done = events.find((e) => e.type === "done")!;
+  assert.match(done.text!, /src\/example.ts:L2/);
+  const [citation] = done.citations!;
+  assert.equal(citation.start, 2);
+  assert.equal(citation.end, 2);
+  assert.match(citation.digest, /^[0-9a-f]{64}$/);
+  await api.restart();
+  assert.deepEqual((await api.history())[0].events, events);
+  const db = new DatabaseSync(api.database);
+  try {
+    assert.doesNotMatch(
+      JSON.stringify(db.prepare("SELECT body FROM docs").all()),
+      /private source marker/,
+    );
+  } finally {
+    db.close();
+  }
+});
+
+test("review input rejects unapproved model access, unsafe paths and oversized or sensitive content", async (t) => {
+  let calls = 0;
+  const api = await setup(t, (req, res) => {
+    calls++;
+    req.resume();
+    reply(res);
+  });
+  const send = (files: unknown[], allowModel = true) =>
+    api.request("runs", "POST", { ...flow, review: { files, allowModel } });
+  await assertApiError(await send([source], false), 403);
+  for (const path of [
+    "../outside.ts",
+    "/etc/demo.ts",
+    "x\\demo.ts",
+    "C:/demo.ts",
+    "node_modules/app.js",
+    ".env",
+    ".git/file.md",
+    "vendor/notes.ts",
+    "secrets.ts",
+    "dist/bundle.js",
+    "file.exe",
+  ]) {
+    await assertApiError(await send([{ ...source, path }]), 400);
+  }
+  for (const text of [
+    "\x00binary",
+    "token='abcdef123456'",
+    "x".repeat(24577),
+    "line\n".repeat(801),
+  ]) {
+    await assertApiError(await send([{ ...source, text }]), 400);
+  }
+  await assertApiError(await send([source, source]), 400);
+  await assertApiError(await send([]), 400);
+  await assertApiError(
+    await send(
+      Array.from({ length: 9 }, (_, i) => ({ ...source, path: i + ".ts" })),
+    ),
+    400,
+  );
+  await assertApiError(
+    await send(
+      Array.from({ length: 3 }, (_, i) => ({
+        path: i + ".ts",
+        text: "x".repeat(18000),
+      })),
+    ),
+    400,
+  );
+  assert.equal(calls, 0);
+  assert.deepEqual(await api.history(), []);
+});
+
+test("local fake model receives numbered lines and invalid references stop downstream work", async (t) => {
+  const logs = captureFailures(t);
+  const inputs: string[] = [];
+  let end = 3;
+  const api = await setup(t, async (req, res) => {
+    let input = "";
+    for await (const chunk of req) input += chunk;
+    inputs.push(input);
+    reply(
+      res,
+      JSON.stringify({
+        findings: [{ file: 1, start: 2, end, note: "核对边界条件" }],
+      }),
+    );
+  });
+  const run = () =>
+    api.request("runs", "POST", {
+      ...flow,
+      steps: example.steps.slice(0, 2),
+      links: example.links.slice(0, 1),
+      review: { files: [source], allowModel: true },
+    });
+  const events = await savedEvents(await run());
+  const message = JSON.parse(JSON.parse(inputs[0]).messages.at(-1).content);
+  assert.deepEqual(message.files[0].lines[1], [2, "// TODO: verify input"]);
+  assert.equal(message.files[0].path, source.path);
+  assert.match(
+    JSON.parse(JSON.parse(inputs[1]).messages.at(-1).content).upstream.n1,
+    /src\/example.ts:L2-L3/,
+  );
+  assert.equal(events[1].citations?.[0].end, 3);
+  end = 900;
+  const { events: failed, terminal } = await readRun(await run());
+  assert.equal(terminal.type, "failed");
+  assert.equal(failed.at(-1)?.code, "invalid_citation");
+  assert.equal(inputs.length, 3);
+  checkFailureLog(logs, terminal.runId, "invalid_citation");
+  assert.doesNotMatch(
+    JSON.stringify(await api.history()),
+    /private source marker/,
+  );
+});

@@ -1,3 +1,4 @@
+import type { Review } from "../shared/repository";
 import type { z } from "zod";
 import {
   cursorSchema,
@@ -16,7 +17,11 @@ async function json<T>(res: Response, schema: z.ZodType<T>) {
   return parsed.data;
 }
 
-async function request(path: string, method = "GET", body?: Flow) {
+async function request(
+  path: string,
+  method = "GET",
+  body?: Flow & { review?: Review },
+) {
   const res = await fetch("/api/" + path, {
     method,
     headers: { "Content-Type": "application/json" },
@@ -44,8 +49,12 @@ export async function getHistory(before?: string) {
   return { runs, next: next.data };
 }
 
-export async function runFlow(flow: Flow, emit: (event: RunEvent) => void) {
-  const res = await request("runs", "POST", flow);
+export async function runFlow(
+  flow: Flow,
+  emit: (event: RunEvent) => void,
+  review?: Review,
+) {
+  const res = await request("runs", "POST", { ...flow, review });
   const reader = res.body!.pipeThrough(new TextDecoderStream()).getReader();
   let buffer = "";
   let outcome: "finish" | "error" | undefined;

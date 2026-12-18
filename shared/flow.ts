@@ -1,3 +1,4 @@
+import { citationSchema } from "./repository.ts";
 import { z } from "zod";
 
 const id = z.string().regex(/^n[a-z0-9-]{1,50}$/);
@@ -26,8 +27,10 @@ export const runEventSchema = z
     text: z.string().optional(),
     code: z.string().optional(),
     nodeId: id.optional(),
+    citations: z.array(citationSchema).min(1).max(8).optional(),
   })
   .refine((event) => {
+    if (event.citations && event.type !== "done") return false;
     if (event.type === "start") return !!event.id;
     if (event.type === "done") return !!event.id && !!event.text;
     if (event.type === "error") return !event.id && !!event.text;

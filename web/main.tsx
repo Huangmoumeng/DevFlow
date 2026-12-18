@@ -1,3 +1,4 @@
+import { RepositoryPicker, CitationView, emptySelection } from "./repository";
 import { useEffect, useState } from "react";
 import { createRoot } from "react-dom/client";
 import {
@@ -73,7 +74,7 @@ const names = {
   web: "Frontend",
   api: "Backend",
   review: "Reviewer",
-  custom: "Agent",
+  custom: "Custom",
 };
 type CardNode = Node<
   { step: Step; status?: ReturnType<typeof nodeStatus>; active?: boolean },
@@ -126,6 +127,8 @@ const asEdges = (f: Flow): Edge[] =>
 function Studio() {
   const [nodes, setNodes, onNodesChange] = useNodesState(asNodes(example));
   const [edges, setEdges, onEdgesChange] = useEdgesState(asEdges(example));
+  const [selection, setSelection] = useState(emptySelection);
+  const [reading, setReading] = useState(false);
   const [task, setTask] = useState(example.task);
   const [active, select] = useState("n1");
   const [mode, setMode] = useState("loading");
@@ -143,10 +146,11 @@ function Studio() {
     steps: nodes.map((n) => ({ ...n.data.step, position: n.position })),
     links: edges.map(({ source, target }) => ({ source, target })),
   };
-  const locked = busy || mode === "loading";
+  const locked = busy || reading || mode === "loading";
   const fit = () =>
     setTimeout(() => void fitView({ padding: 0.24, maxZoom: 1.1 }), 60);
   function load(f: Flow) {
+    setSelection(emptySelection);
     setNodes(asNodes(f));
     setEdges(asEdges(f));
     setTask(f.task);
@@ -239,15 +243,31 @@ function Studio() {
   }
   async function run() {
     validateGraph(flow);
+    const files = selection.files.map(({ path, text }) => ({ path, text }));
+    const review = files.length
+      ? { files, allowModel: mode === "model" }
+      : undefined;
+    if (
+      review?.allowModel &&
+      !confirm(
+        "本次运行将向配置的模型发送以下文件的全文，每个角色都会收到。模型输出可能包含代码片段并保存到本地历史。请确认有权分享并已检查敏感信息。\n\n" +
+          files.map((f) => f.path).join("\n"),
+      )
+    )
+      return;
     setSnapshot(flow);
     setBusy(true);
     setTab("result");
     setEvents([]);
     try {
-      await runFlow(flow, (e) => {
-        setEvents((prev) => [...prev, e]);
-        if (e.type === "finish") say("执行已完成 · 正在保存运行记录");
-      });
+      await runFlow(
+        flow,
+        (e) => {
+          setEvents((prev) => [...prev, e]);
+          if (e.type === "finish") say("执行已完成 · 正在保存运行记录");
+        },
+        review,
+      );
       say("运行完成 · 结果已存入历史");
     } finally {
       setBusy(false);
@@ -264,6 +284,9 @@ function Studio() {
             <small>{statusLabels[status]}</small>
           </summary>
           {e?.text && <pre>{e.text}</pre>}
+          {e?.citations?.map((citation, i) => (
+            <CitationView key={i} citation={citation} files={selection.files} />
+          ))}
         </details>
       );
     });
@@ -276,9 +299,9 @@ function Studio() {
         </div>
         <b>DevFlow</b>
         <span className="sep" />
-        <span className="crumb">工作流</span>
+        <span className="crumb">LangGraph</span>
         <ChevronRight size={15} color="#9da4b4" />
-        <strong className="title">需求到代码审查</strong>
+        <strong className="title">多角色工作流编排器</strong>
         <div className="spacer" />
         <button
           disabled={locked || paging}
@@ -305,7 +328,11 @@ function Studio() {
           onClick={() => perform(run)}
         >
           {busy ? <Loader className="spin" /> : <Play fill="currentColor" />}
-          {busy ? "运行中" : "运行工作流"}
+          {busy
+            ? "运行中"
+            : selection.files.length
+              ? "运行审查 (" + selection.files.length + ")"
+              : "运行工作流"}
         </button>
       </header>
       <div className="workspace">
@@ -414,8 +441,17 @@ function Studio() {
                 <p>
                   {mode === "model"
                     ? "运行时将向配置的模型发送需求、提示词及上游输出。"
-                    : "本地固定样例，不会调用外部模型。"}
+                    : selection.files.length
+                      ? "本地规则检查，不会调用外部模型。"
+                      : "本地固定样例，不会调用外部模型。"}
                 </p>
+                <RepositoryPicker
+                  selection={selection}
+                  onChange={setSelection}
+                  locked={locked}
+                  report={say}
+                  onReading={setReading}
+                />
                 <hr />
                 {current ? (
                   <>

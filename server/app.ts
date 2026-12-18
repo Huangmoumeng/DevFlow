@@ -1,3 +1,5 @@
+import { reviewSchema } from "../shared/repository.ts";
+import { indexSources } from "./repository.ts";
 import express, { type ErrorRequestHandler } from "express";
 import { openStore } from "./store.ts";
 import { join, resolve } from "node:path";
@@ -13,7 +15,7 @@ import {
   type RunStreamEvent,
   type RunTerminal,
 } from "../shared/flow.ts";
-import { demo, execute, modelAgent } from "./engine.ts";
+import { demoAgent, execute, modelAgent } from "./engine.ts";
 
 export function createApp(env: NodeJS.ProcessEnv = process.env) {
   const folder = resolve(root, env.DEVFLOW_DATA_DIR || ".data");
@@ -76,6 +78,18 @@ export function createApp(env: NodeJS.ProcessEnv = process.env) {
     } catch (e) {
       return res.status(400).json({ error: (e as Error).message });
     }
+    const review = reviewSchema.optional().safeParse(req.body.review);
+    if (!review.success)
+      return res
+        .status(400)
+        .json({ error: "请检查审查文件的路径、内容、大小及数量" });
+    if (mode === "model" && review.data && !review.data.allowModel)
+      return res
+        .status(403)
+        .json({ error: "未确认向模型发送选中文件，请刷新后重新确认" });
+    const repository = review.data
+      ? indexSources(review.data.files)
+      : undefined;
     busy = true;
     const controller = new AbortController();
     const run: Run = {
@@ -106,7 +120,7 @@ export function createApp(env: NodeJS.ProcessEnv = process.env) {
     try {
       await execute(
         run.flow,
-        mode === "model" ? modelAgent(env) : demo,
+        mode === "model" ? modelAgent(env, repository) : demoAgent(repository),
         emit,
         controller.signal,
       );
