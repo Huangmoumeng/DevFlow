@@ -1,0 +1,296 @@
+import assert from "node:assert/strict";
+import { once } from "node:events";
+import { mkdtempSync, rmSync } from "node:fs";
+import {
+  createServer,
+  get,
+  type RequestListener,
+  type ServerResponse,
+} from "node:http";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { test, type TestContext } from "node:test";
+import { example, type Run, type RunEvent } from "../shared/flow.ts";
+import { createApp } from "./app.ts";
+
+const flow = { task: "API test", steps: [example.steps[0]], links: [] };
+
+async function listen(handler: RequestListener) {
+  const server = createServer(handler);
+  server.listen(0, "127.0.0.1");
+  await once(server, "listening");
+  const address = server.address();
+  assert.ok(address && typeof address !== "string");
+  const url = "http://127.0.0.1:" + address.port;
+  async function stop() {
+    const closed = once(server, "close");
+    server.close();
+    server.closeAllConnections();
+    await closed;
+  }
+  return { url, stop };
+}
+
+async function setup(t: TestContext, model?: RequestListener) {
+  const dir = mkdtempSync(join(tmpdir(), "devflow-api-"));
+  const env: NodeJS.ProcessEnv = { DEVFLOW_DATA_DIR: dir };
+  const fake = model && (await listen(model));
+  if (fake) {
+    env.OPENAI_API_KEY = "local-only";
+    env.OPENAI_BASE_URL = fake.url + "/v1";
+    env.OPENAI_MODEL = "local";
+  }
+  async function start() {
+    const { app, close } = createApp(env);
+    const server = await listen(app);
+    return {
+      url: server.url,
+      async stop() {
+        await server.stop();
+        close();
+      },
+    };
+  }
+  let api = await start();
+  t.after(async () => {
+    await api.stop();
+    await fake?.stop();
+    rmSync(dir, { recursive: true, force: true });
+  });
+
+  function request(path: string, method = "GET", body?: unknown, headers = {}) {
+    return fetch(api.url + "/api/" + path, {
+      method,
+      headers: { "Content-Type": "application/json", ...headers },
+      body: JSON.stringify(body),
+      signal: AbortSignal.timeout(10000),
+    });
+  }
+  async function read(path: string) {
+    const response = await request(path);
+    assert.equal(response.status, 200);
+    assert.equal(response.headers.get("cache-control"), "no-store");
+    return response.json();
+  }
+  return {
+    get url() {
+      return api.url;
+    },
+    request,
+    draft: () => read("flow"),
+    history: (): Promise<Run[]> => read("runs"),
+    run: () => request("runs", "POST", flow),
+    async restart() {
+      await api.stop();
+      api = await start();
+    },
+  };
+}
+
+async function events(response: Response): Promise<RunEvent[]> {
+  assert.equal(response.status, 200);
+  assert.match(
+    response.headers.get("content-type") ?? "",
+    /^text\/event-stream/,
+  );
+  const frames = (await response.text()).split("\n\n");
+  assert.equal(frames.pop(), "", "missing SSE frame terminator");
+  return frames.map((frame) => {
+    assert.ok(frame.startsWith("data: "));
+    return JSON.parse(frame.slice(6));
+  });
+}
+
+function reply(res: ServerResponse, content = "local result") {
+  res.setHeader("Content-Type", "application/json");
+  res.end(
+    JSON.stringify({
+      id: "local",
+      object: "chat.completion",
+      model: "local",
+      created: 1,
+      choices: [
+        {
+          index: 0,
+          message: { role: "assistant", content },
+          finish_reason: "stop",
+        },
+      ],
+    }),
+  );
+}
+
+test("400 rejects invalid drafts and runs without overwriting data", async (t) => {
+  const api = await setup(t);
+  assert.deepEqual(await api.draft(), { flow: example, mode: "demo" });
+  const saved = await api.request("flow", "PUT", flow);
+  assert.equal(saved.status, 200);
+  assert.deepEqual(await saved.json(), { saved: true });
+  const cycle = { ...flow, links: [{ source: "n1", target: "n1" }] };
+  for (const [path, method] of [
+    ["flow", "PUT"],
+    ["runs", "POST"],
+  ]) {
+    for (const invalid of [{ ...flow, task: " " }, cycle]) {
+      const response = await api.request(path, method, invalid);
+      assert.equal(response.status, 400);
+      assert.match(
+        (await response.json()).error,
+        invalid === cycle ? /循环/ : /需求/,
+      );
+    }
+  }
+  assert.deepEqual(await api.draft(), { flow, mode: "demo" });
+  assert.deepEqual(await api.history(), []);
+});
+
+test("403 blocks foreign hosts, cross-site writes and non-JSON requests", async (t) => {
+  const api = await setup(t);
+  // Node fetch overrides Host, so exercise this guard with the HTTP client.
+  const req = get(api.url + "/api/flow", {
+    headers: { Host: "foreign.invalid" },
+  });
+  const [response] = await once(req, "response");
+  response.resume();
+  assert.equal(response.statusCode, 403);
+  for (const headers of [
+    { "Sec-Fetch-Site": "cross-site" },
+    { "Content-Type": "text/plain" },
+  ]) {
+    assert.equal((await api.request("flow", "PUT", flow, headers)).status, 403);
+    assert.equal(
+      (await api.request("runs", "POST", flow, headers)).status,
+      403,
+    );
+  }
+  assert.deepEqual(await api.draft(), { flow: example, mode: "demo" });
+  assert.deepEqual(await api.history(), []);
+});
+
+test("demo SSE follows dependencies and persists separately from the draft across restart", async (t) => {
+  const api = await setup(t);
+  assert.equal((await api.request("flow", "PUT", flow)).status, 200);
+  const snapshot = {
+    task: "different task",
+    steps: example.steps.slice(0, 2),
+    links: example.links.slice(0, 1),
+  };
+  const stream = await events(await api.request("runs", "POST", snapshot));
+  assert.deepEqual(
+    stream.map((e) => [e.type, e.id]),
+    [
+      ["start", "n1"],
+      ["done", "n1"],
+      ["start", "n2"],
+      ["done", "n2"],
+      ["finish", undefined],
+    ],
+  );
+  assert.match(stream[3].text!, /上游节点：n1/);
+  await api.restart();
+  assert.deepEqual(await api.draft(), { flow, mode: "demo" });
+  const history = await api.history();
+  assert.equal(history.length, 1);
+  assert.deepEqual(history[0].flow, snapshot);
+  assert.equal(history[0].mode, "demo");
+  assert.deepEqual(history[0].events, stream);
+});
+
+async function pendingModel(t: TestContext) {
+  let pending: ServerResponse | undefined;
+  const api = await setup(t, (req, res) => {
+    req.resume();
+    if (pending) reply(res);
+    else pending = res;
+  });
+  assert.equal((await api.draft()).mode, "model");
+  const first = await api.run();
+  await t.waitFor(() => assert.ok(pending), { timeout: 5000 });
+  assert.equal(pending!.req.url, "/v1/chat/completions");
+  return { api, first, pending: pending! };
+}
+test("409 while model is pending, then releases busy and keeps only accepted runs in history", async (t) => {
+  const { api, first, pending } = await pendingModel(t);
+  const conflict = await api.run();
+  assert.equal(conflict.status, 409);
+  assert.match((await conflict.json()).error, /运行/);
+  assert.deepEqual(await api.history(), []);
+  reply(pending, "first");
+  const initial = await events(first);
+  assert.deepEqual(initial, [
+    { type: "start", id: "n1" },
+    { type: "done", id: "n1", text: "first" },
+    { type: "finish" },
+  ]);
+  const next = await events(await api.run());
+  assert.equal(next[1].text, "local result");
+  const history = await api.history();
+  assert.deepEqual(
+    history.map((run) => run.events),
+    [next, initial],
+  );
+  assert.notEqual(history[0].id, history[1].id);
+});
+
+test("model failure emits error without finish, persists it and releases busy", async (t) => {
+  let fail = true;
+  const api = await setup(t, (req, res) => {
+    req.resume();
+    if (fail) {
+      res.writeHead(401, { "Content-Type": "application/json" });
+      res.end(
+        JSON.stringify({ error: { message: "private provider details" } }),
+      );
+    } else reply(res);
+  });
+  const failed = await events(await api.run());
+  assert.deepEqual(failed, [
+    { type: "start", id: "n1" },
+    { type: "error", text: "执行失败，请检查模型配置、网络和额度" },
+  ]);
+  fail = false;
+  const success = await events(await api.run());
+  assert.equal(success.at(-1)?.type, "finish");
+  assert.deepEqual(
+    (await api.history()).map((run) => run.events),
+    [success, failed],
+  );
+});
+
+test("disconnect cancels a live stream and allows another run", async (t) => {
+  const { api, first: response } = await pendingModel(t);
+  const reader = response.body!.getReader();
+  let frame = "";
+  const decoder = new TextDecoder();
+  while (!frame.includes("\n\n")) {
+    const { value, done } = await reader.read();
+    assert.equal(done, false);
+    frame += decoder.decode(value, { stream: true });
+  }
+  assert.deepEqual(JSON.parse(frame.slice(6)), { type: "start", id: "n1" });
+  await reader.cancel();
+  await t.waitFor(async () => assert.equal((await api.history()).length, 1));
+  assert.deepEqual((await api.history())[0].events, [
+    { type: "start", id: "n1" },
+    { type: "error", text: "运行已取消或超时" },
+  ]);
+  assert.equal((await events(await api.run())).at(-1)?.type, "finish");
+});
+
+test("history returns the newest ten snapshots in reverse insertion order", async (t) => {
+  const api = await setup(t, (req, res) => {
+    req.resume();
+    reply(res);
+  });
+  const tasks = Array.from({ length: 11 }, (_, i) => "snapshot " + i);
+  for (const task of tasks) {
+    const stream = await events(
+      await api.request("runs", "POST", { ...flow, task }),
+    );
+    assert.equal(stream.at(-1)?.type, "finish");
+  }
+  assert.deepEqual(
+    (await api.history()).map((run) => run.flow.task),
+    tasks.slice(1).reverse(),
+  );
+});

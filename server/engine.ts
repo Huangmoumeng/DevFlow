@@ -41,10 +41,11 @@ export const demo: Agent = async (step, task, upstream, signal) => {
   ].join("\n\n");
 };
 
-export function modelAgent(): Agent {
+export function modelAgent(env: NodeJS.ProcessEnv = process.env): Agent {
   const model = new ChatOpenAI({
-    model: process.env.OPENAI_MODEL || "gpt-4.1-mini",
-    configuration: { baseURL: process.env.OPENAI_BASE_URL || undefined },
+    apiKey: env.OPENAI_API_KEY,
+    model: env.OPENAI_MODEL || "gpt-4.1-mini",
+    configuration: { baseURL: env.OPENAI_BASE_URL || undefined },
     maxRetries: 1,
     timeout: 60000,
     maxTokens: 1600,

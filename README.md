@@ -32,7 +32,7 @@ npm run dev
 - [web/api.ts](web/api.ts) 处理 HTTP 请求和流式事件解析。
 - [shared/flow.ts](shared/flow.ts) 定义数据结构、默认流程及无环校验。
 - [server/engine.ts](server/engine.ts) 将每个节点注册为 LangGraph 任务，多父节点用汇合边等待全部输入。增加角色时可从这里接入新的执行函数。
-- [server/index.ts](server/index.ts) 提供本地 Express API 和 SQLite 持久化。
+- [server/index.ts](server/index.ts) 加载环境并启动本地服务。[server/app.ts](server/app.ts) 创建 Express 应用，每个实例独立管理 SQLite 连接和运行状态。
 - [scripts/smoke.mjs](scripts/smoke.mjs) 用临时数据库和无头浏览器测试主流程。
 
 ## 接口与边界
@@ -53,6 +53,8 @@ npm test
 npm run build
 npm start
 ```
+
+`npm test` 包含 [API 集成测试](server/api.test.ts)。测试在本机随机端口发起 HTTP 请求，使用临时 SQLite 数据库和本地模拟模型，覆盖请求校验、并发拒绝、事件顺序、失败恢复和历史记录。无需启动开发服务或配置模型密钥。
 
 构建后访问 [本地单服务版](http://127.0.0.1:4721/)。请先停止开发服务，避免端口冲突。
 
