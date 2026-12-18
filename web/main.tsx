@@ -1,0 +1,458 @@
+import { useEffect, useState } from "react";
+import { createRoot } from "react-dom/client";
+import {
+  ReactFlow,
+  Background,
+  Controls,
+  Handle,
+  Position,
+  addEdge,
+  useNodesState,
+  useEdgesState,
+  useReactFlow,
+  ReactFlowProvider,
+  type Node,
+  type NodeProps,
+  type Edge,
+} from "@xyflow/react";
+import {
+  Workflow,
+  Play,
+  Plus,
+  Save,
+  History,
+  PanelTop,
+  Server,
+  ListChecks,
+  ScanLine,
+  Bot,
+  Check,
+  Loader,
+  X,
+  Trash2,
+  RotateCcw,
+  SlidersHorizontal,
+  ArrowDown,
+  ChevronRight,
+} from "lucide-react";
+import "@xyflow/react/dist/style.css";
+import "./style.css";
+import {
+  example,
+  validateGraph,
+  type Flow,
+  type Step,
+  type Run,
+  type RunEvent,
+} from "../shared/flow";
+import { request, runFlow } from "./api";
+
+const icons = {
+  plan: ListChecks,
+  web: PanelTop,
+  api: Server,
+  review: ScanLine,
+  custom: Bot,
+};
+const names = {
+  plan: "Planner",
+  web: "Frontend",
+  api: "Backend",
+  review: "Reviewer",
+  custom: "Agent",
+};
+type CardNode = Node<
+  { step: Step; status?: string; active?: boolean },
+  "agent"
+>;
+function Card({ data }: NodeProps<CardNode>) {
+  const { role, label } = data.step;
+  const Icon = icons[role];
+  return (
+    <div
+      className={["card", data.active ? "focus" : "", data.status].join(" ")}
+    >
+      <Handle type="target" position={Position.Top} />
+      <span className={"symbol " + role}>
+        <Icon size={21} />
+      </span>
+      <div>
+        <strong>{label}</strong>
+        <small>{names[role]} </small>
+      </div>
+      {data.status === "done" ? (
+        <Check className="ok" size={17} />
+      ) : data.status === "start" ? (
+        <Loader className="spin" size={17} />
+      ) : (
+        <span className="dot" />
+      )}
+      <Handle type="source" position={Position.Bottom} />
+    </div>
+  );
+}
+const nodeTypes = { agent: Card };
+const asNodes = (f: Flow): CardNode[] =>
+  f.steps.map((step) => ({
+    id: step.id,
+    position: step.position,
+    type: "agent",
+    data: { step },
+  }));
+const asEdges = (f: Flow): Edge[] =>
+  f.links.map((link) => ({ ...link, id: link.source + "-" + link.target }));
+function Studio() {
+  const [nodes, setNodes, onNodesChange] = useNodesState(asNodes(example));
+  const [edges, setEdges, onEdgesChange] = useEdgesState(asEdges(example));
+  const [task, setTask] = useState(example.task);
+  const [active, select] = useState("n1");
+  const [mode, setMode] = useState("loading");
+  const [busy, setBusy] = useState(false);
+  const [snapshot, setSnapshot] = useState(example);
+  const [events, setEvents] = useState<RunEvent[]>([]);
+  const [notice, say] = useState("");
+  const [history, setHistory] = useState<Run[] | null>(null);
+  const [tab, setTab] = useState<"config" | "result">("config");
+  const { fitView } = useReactFlow();
+  const current = nodes.find((n) => n.id === active)?.data.step;
+  const flow: Flow = {
+    task,
+    steps: nodes.map((n) => ({ ...n.data.step, position: n.position })),
+    links: edges.map(({ source, target }) => ({ source, target })),
+  };
+  const locked = busy || mode === "loading";
+  const fit = () =>
+    setTimeout(() => void fitView({ padding: 0.24, maxZoom: 1.1 }), 60);
+  function load(f: Flow) {
+    setNodes(asNodes(f));
+    setEdges(asEdges(f));
+    setTask(f.task);
+    select(f.steps[0].id);
+    setEvents([]);
+    setTab("config");
+    fit();
+  }
+  useEffect(() => {
+    request("flow")
+      .then((res) => res.json())
+      .then((data) => {
+        load(data.flow);
+        setMode(data.mode);
+      })
+      .catch(() => say("无法连接后端，请确认 API 已启动后刷新"));
+  }, []);
+  function edit(field: "label" | "prompt", value: string) {
+    setNodes((ns) =>
+      ns.map((n) =>
+        n.id !== active
+          ? n
+          : { ...n, data: { step: { ...n.data.step, [field]: value } } },
+      ),
+    );
+  }
+  function add() {
+    if (nodes.length >= 12) return say("最多添加 12 个节点");
+    const id = "n" + crypto.randomUUID();
+    const position = {
+      x: 180,
+      y: Math.max(0, ...nodes.map((n) => n.position.y)) + 155,
+    };
+    const step: Step = {
+      id,
+      position,
+      role: "custom",
+      label: "自定义任务",
+      prompt: "根据需求和上游输出，补充可执行的测试用例。",
+    };
+    setNodes((ns) => [...ns, ...asNodes({ steps: [step], links: [], task })]);
+    select(id);
+    setTab("config");
+    fit();
+  }
+  async function perform(action: () => Promise<void>) {
+    say("");
+    try {
+      await action();
+    } catch (e) {
+      say((e as Error).message);
+    }
+  }
+  async function run() {
+    validateGraph(flow);
+    setSnapshot(flow);
+    setBusy(true);
+    setTab("result");
+    setEvents([]);
+    try {
+      await runFlow(flow, (e) => setEvents((prev) => [...prev, e]));
+      say("运行完成 · 结果已存入历史");
+    } finally {
+      setBusy(false);
+    }
+  }
+  function results(f: Flow, list: RunEvent[]) {
+    return f.steps.map((step) => {
+      const e = list.findLast((item) => item.id === step.id);
+      return (
+        <details key={step.id} open={e?.type === "done"}>
+          <summary>
+            {step.label}
+            <small>
+              {e?.type === "done"
+                ? "已完成"
+                : e?.type === "start"
+                  ? list.at(-1)?.type === "error"
+                    ? "已中断"
+                    : "执行中"
+                  : "等待"}
+            </small>
+          </summary>
+          {e?.text && <pre>{e.text}</pre>}
+        </details>
+      );
+    });
+  }
+  return (
+    <main>
+      <header>
+        <div className="brand">
+          <Workflow size={21} />
+        </div>
+        <b>DevFlow</b>
+        <span className="sep" />
+        <span className="crumb">工作流</span>
+        <ChevronRight size={15} color="#9da4b4" />
+        <strong className="title">需求到代码审查</strong>
+        <div className="spacer" />
+        <button
+          disabled={locked}
+          onClick={() =>
+            perform(async () =>
+              setHistory(await (await request("runs")).json()),
+            )
+          }
+        >
+          <History />
+          历史
+        </button>
+        <button
+          disabled={locked}
+          onClick={() =>
+            perform(async () => {
+              await request("flow", "PUT", flow);
+              say("工作流已保存");
+            })
+          }
+        >
+          <Save />
+          保存
+        </button>
+        <button
+          className="primary"
+          disabled={locked}
+          onClick={() => perform(run)}
+        >
+          {busy ? <Loader className="spin" /> : <Play fill="currentColor" />}
+          {busy ? "运行中" : "运行工作流"}
+        </button>
+      </header>
+      <div className="workspace">
+        <section>
+          <div className="tools">
+            <button disabled={locked} onClick={add}>
+              <Plus />
+              添加节点
+            </button>
+            <button
+              disabled={locked}
+              title="恢复示例"
+              aria-label="恢复示例"
+              onClick={() => {
+                if (confirm("用示例替换当前画布？保存后才会覆盖草稿。"))
+                  load(example);
+              }}
+            >
+              <RotateCcw />
+            </button>
+          </div>
+          <ReactFlow<CardNode>
+            nodes={nodes.map((n) => ({
+              ...n,
+              data: {
+                ...n.data,
+                active: n.id === active,
+                status:
+                  busy || tab === "result"
+                    ? events.findLast(
+                        (e) => e.id === n.id && (busy || e.type === "done"),
+                      )?.type
+                    : undefined,
+              },
+            }))}
+            edges={edges.map((e) => ({ ...e, animated: busy }))}
+            nodeTypes={nodeTypes}
+            onNodesChange={onNodesChange}
+            onEdgesChange={onEdgesChange}
+            nodesDraggable={!locked}
+            nodesConnectable={!locked}
+            onBeforeDelete={async ({ nodes: removed }) =>
+              removed.length < nodes.length
+            }
+            deleteKeyCode={locked ? null : ["Backspace", "Delete"]}
+            onNodeClick={(_, n) => {
+              select(n.id);
+              if (!busy) setTab("config");
+            }}
+            onConnect={(c) => setEdges((es) => addEdge(c, es))}
+            fitView
+            fitViewOptions={{ padding: 0.24, maxZoom: 1.1 }}
+            minZoom={0.15}
+            maxZoom={1.6}
+          >
+            <Background gap={20} size={1.1} color="#cbd1df" />
+            <Controls showInteractive={false} />
+          </ReactFlow>
+          <div className="hint">
+            <ArrowDown size={14} /> 从下方圆点拖出连线 · 选中后按 Delete 删除
+          </div>
+        </section>
+        <aside>
+          <div className="tabs">
+            <button
+              className={tab === "config" ? "selected" : ""}
+              onClick={() => setTab("config")}
+            >
+              <SlidersHorizontal />
+              配置
+            </button>
+            <button
+              className={tab === "result" ? "selected" : ""}
+              onClick={() => setTab("result")}
+            >
+              <ListChecks />
+              运行结果
+            </button>
+          </div>
+          <div className="panel">
+            <div className="line">
+              <h3>{tab === "config" ? "工作流需求" : "本次运行快照"}</h3>
+              <span className="pill">
+                {mode === "demo"
+                  ? "演示模式"
+                  : mode === "model"
+                    ? "模型模式"
+                    : "连接中"}
+              </span>
+            </div>
+            {tab === "config" ? (
+              <>
+                <textarea
+                  aria-label="工作流需求"
+                  disabled={locked}
+                  rows={4}
+                  maxLength={4000}
+                  value={task}
+                  onChange={(e) => setTask(e.target.value)}
+                />
+                <p>
+                  {mode === "model"
+                    ? "运行时将向配置的模型发送需求、提示词及上游输出。"
+                    : "本地固定样例，不会调用外部模型。"}
+                </p>
+                <hr />
+                {current ? (
+                  <>
+                    <div className="line">
+                      <h3>节点设置</h3>
+                      <button
+                        disabled={locked || nodes.length === 1}
+                        title="删除节点"
+                        aria-label="删除节点"
+                        onClick={() => {
+                          setEdges((es) =>
+                            es.filter(
+                              (e) => e.source !== active && e.target !== active,
+                            ),
+                          );
+                          setNodes((ns) => ns.filter((n) => n.id !== active));
+                          select(nodes.find((n) => n.id !== active)!.id);
+                        }}
+                      >
+                        <Trash2 />
+                      </button>
+                    </div>
+                    <label>
+                      节点名称
+                      <input
+                        disabled={locked}
+                        maxLength={32}
+                        value={current.label}
+                        onChange={(e) => edit("label", e.target.value)}
+                      />
+                    </label>
+                    <label>
+                      角色提示词
+                      <textarea
+                        rows={5}
+                        disabled={locked}
+                        maxLength={3000}
+                        value={current.prompt}
+                        onChange={(e) => edit("prompt", e.target.value)}
+                      />
+                    </label>
+                    <p>节点会收到需求原文及所有直接上游的执行结果。</p>
+                  </>
+                ) : (
+                  <p>在画布中选择一个节点进行配置。</p>
+                )}
+              </>
+            ) : events.length ? (
+              results(snapshot, events)
+            ) : (
+              <p>点击「运行工作流」查看各个节点的输出。</p>
+            )}
+          </div>
+        </aside>
+      </div>
+      {notice && (
+        <button className="toast" onClick={() => say("")}>
+          {notice}
+          <X />
+        </button>
+      )}
+      {history && (
+        <div className="mask" onClick={() => setHistory(null)}>
+          <article onClick={(e) => e.stopPropagation()}>
+            <div className="line">
+              <h3>最近 10 次运行</h3>
+              <button onClick={() => setHistory(null)}>
+                <X />
+                关闭
+              </button>
+            </div>
+            {!history.length && <p>还没有运行记录。</p>}
+            {history.map((r) => (
+              <details key={r.id}>
+                <summary>
+                  {r.flow.task}
+                  <small>
+                    {new Date(r.created).toLocaleString()} · {r.mode}
+                  </small>
+                </summary>
+                {r.events.at(-1)?.type === "error" && (
+                  <p>{r.events.at(-1)?.text}</p>
+                )}
+                {results(r.flow, r.events)}
+              </details>
+            ))}
+          </article>
+        </div>
+      )}
+    </main>
+  );
+}
+createRoot(document.getElementById("root")!).render(
+  <ReactFlowProvider>
+    <Studio />
+  </ReactFlowProvider>,
+);
