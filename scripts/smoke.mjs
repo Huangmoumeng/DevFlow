@@ -3,18 +3,29 @@ import { spawn } from "node:child_process";
 import { mkdtemp, rm } from "node:fs/promises";
 import { DatabaseSync } from "node:sqlite";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { join, resolve } from "node:path";
 import assert from "node:assert/strict";
 import { once } from "node:events";
 
 const dir = await mkdtemp(join(tmpdir(), "devflow-smoke-"));
-const server = spawn(process.execPath, ["--import", "tsx", "server/index.ts"], {
-  env: { ...process.env, OPENAI_API_KEY: "", DEVFLOW_DATA_DIR: dir },
-  stdio: ["ignore", "pipe", "inherit"],
-});
+const server = spawn(
+  process.execPath,
+  [resolve(import.meta.dirname, "../dist/server/index.js")],
+  {
+    cwd: dir,
+    env: {
+      ...process.env,
+      HOST: "127.0.0.1",
+      PORT: "0",
+      OPENAI_API_KEY: "",
+      DEVFLOW_DATA_DIR: dir,
+    },
+    stdio: ["ignore", "pipe", "inherit"],
+  },
+);
 let browser;
 try {
-  await Promise.race([
+  const [line] = await Promise.race([
     once(server.stdout, "data"),
     once(server, "exit").then(() => {
       throw Error("API failed to start");
@@ -30,7 +41,9 @@ try {
   page.setDefaultTimeout(6000);
   const errors = [];
   page.on("pageerror", (e) => errors.push(e.message));
-  await page.goto("http://127.0.0.1:4721/");
+  const url = String(line).match(/http:\/\/127\.0\.0\.1:\d+/)?.[0];
+  assert.ok(url);
+  await page.goto(url);
   await page.getByText("演示模式").waitFor();
   await page.waitForTimeout(450);
   if (process.env.SCREENSHOT)

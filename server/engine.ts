@@ -1,4 +1,5 @@
 import { Annotation, END, START, StateGraph } from "@langchain/langgraph";
+import { classifyFailure, ExecutionFailure } from "./failures.ts";
 import { ChatOpenAI } from "@langchain/openai";
 import { setTimeout as delay } from "node:timers/promises";
 import {
@@ -42,30 +43,51 @@ export const demo: Agent = async (step, task, upstream, signal) => {
 };
 
 export function modelAgent(env: NodeJS.ProcessEnv = process.env): Agent {
+  const timeout = Number(env.OPENAI_TIMEOUT_MS || 60000);
+  if (!Number.isInteger(timeout) || timeout < 1 || timeout > 180000)
+    throw new ExecutionFailure("invalid_timeout");
   const model = new ChatOpenAI({
     apiKey: env.OPENAI_API_KEY,
     model: env.OPENAI_MODEL || "gpt-4.1-mini",
     configuration: { baseURL: env.OPENAI_BASE_URL || undefined },
     maxRetries: 1,
-    timeout: 60000,
+    timeout,
     maxTokens: 1600,
   });
   return async (step, task, upstream, signal) => {
-    const reply = await model.invoke(
-      [
+    const requestSignal = AbortSignal.any([
+      signal,
+      AbortSignal.timeout(timeout),
+    ]);
+    try {
+      // generate() exposes an empty choices list without dereferencing its first item.
+      const { generations } = await model.generate(
         [
-          "system",
-          "你是软件研发团队的" +
-            step.label +
-            "。请用中文作答。只输出方案或代码草案，不能声称已运行代码。" +
-            step.prompt,
+          [
+            [
+              "system",
+              "你是软件研发团队的" +
+                step.label +
+                "。请用中文作答。只输出方案或代码草案，不能声称已运行代码。" +
+                step.prompt,
+            ],
+            ["human", JSON.stringify({ task, upstream })],
+          ],
         ],
-        ["human", JSON.stringify({ task, upstream })],
-      ],
-      { signal },
-    );
-    if (!reply.text.trim()) throw Error("Empty model response");
-    return reply.text;
+        { signal: requestSignal },
+      );
+      const reply = generations[0]?.[0];
+      if (
+        reply?.generationInfo?.finish_reason === "length" ||
+        reply?.generationInfo?.normalized_finish_reason === "length"
+      )
+        throw new ExecutionFailure("truncated", step.id);
+      if (typeof reply?.text !== "string" || !reply.text.trim())
+        throw new ExecutionFailure("empty_response", step.id);
+      return reply.text;
+    } catch (error) {
+      throw classifyFailure(error, requestSignal, step.id);
+    }
   };
 }
 

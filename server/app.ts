@@ -1,5 +1,8 @@
 import express from "express";
 import { DatabaseSync } from "node:sqlite";
+import { join, resolve } from "node:path";
+import { root } from "./config.ts";
+import { classifyFailure } from "./failures.ts";
 import { mkdirSync } from "node:fs";
 import {
   flowSchema,
@@ -13,9 +16,9 @@ import {
 import { demo, execute, modelAgent } from "./engine.ts";
 
 export function createApp(env: NodeJS.ProcessEnv = process.env) {
-  const folder = env.DEVFLOW_DATA_DIR || ".data";
+  const folder = resolve(root, env.DEVFLOW_DATA_DIR || ".data");
   mkdirSync(folder, { recursive: true });
-  const db = new DatabaseSync(folder + "/devflow.sqlite");
+  const db = new DatabaseSync(join(folder, "devflow.sqlite"));
   db.exec(
     "CREATE TABLE IF NOT EXISTS docs (id TEXT PRIMARY KEY, body TEXT NOT NULL)",
   );
@@ -26,7 +29,8 @@ export function createApp(env: NodeJS.ProcessEnv = process.env) {
   app.use(express.json({ limit: "256kb" }));
   app.use("/api", (req, res, next) => {
     const host = req.hostname;
-    if (!["127.0.0.1", "localhost"].includes(host)) return res.sendStatus(403);
+    if (!["127.0.0.1", "localhost", "[::1]"].includes(host))
+      return res.sendStatus(403);
     if (
       req.method !== "GET" &&
       (!req.is("application/json") ||
@@ -85,7 +89,10 @@ export function createApp(env: NodeJS.ProcessEnv = process.env) {
       mode,
       events: [],
     };
-    const timer = setTimeout(() => controller.abort(), 180000);
+    const timer = setTimeout(
+      () => controller.abort(new DOMException("Run timeout", "TimeoutError")),
+      180000,
+    );
     res.on("close", () => controller.abort());
     res.set({
       "Content-Type": "text/event-stream; charset=utf-8",
@@ -107,12 +114,31 @@ export function createApp(env: NodeJS.ProcessEnv = process.env) {
         emit,
         controller.signal,
       );
-    } catch {
-      executionError = controller.signal.aborted
-        ? "运行已取消或超时"
-        : "执行失败，请检查模型配置、网络和额度";
+    } catch (error) {
+      const failure = classifyFailure(error, controller.signal);
+      // A graph-wide cancellation may arrive before the node promise rejects.
+      const active = run.events.filter(
+        (e) =>
+          e.type === "start" &&
+          !run.events.some((done) => done.type === "done" && done.id === e.id),
+      );
+      const nodeId =
+        failure.nodeId ?? (active.length === 1 ? active[0].id : undefined);
+      executionError = failure.message;
       controller.abort();
-      emit({ type: "error", text: executionError });
+      console.error(
+        JSON.stringify({
+          level: failure.code === "cancelled" ? "info" : "error",
+          event: "run.execution_failed",
+          runId: run.id,
+          nodeId: nodeId ?? null,
+          activeNodeIds:
+            !nodeId && active.length ? active.map((e) => e.id) : undefined,
+          code: failure.code,
+          mode,
+        }),
+      );
+      emit({ type: "error", code: failure.code, nodeId, text: executionError });
     } finally {
       clearTimeout(timer);
     }
@@ -153,6 +179,6 @@ export function createApp(env: NodeJS.ProcessEnv = process.env) {
     send(terminal);
     res.end();
   });
-  app.use(express.static("dist"));
+  app.use(express.static(join(root, "dist", "web")));
   return { app, mode, close: () => db.close() };
 }

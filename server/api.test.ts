@@ -37,11 +37,16 @@ async function listen(handler: RequestListener) {
   return { url, stop };
 }
 
-async function setup(t: TestContext, model?: RequestListener) {
+async function setup(
+  t: TestContext,
+  model?: RequestListener,
+  timeoutMs?: number,
+) {
   const dir = mkdtempSync(join(tmpdir(), "devflow-api-"));
   const env: NodeJS.ProcessEnv = { DEVFLOW_DATA_DIR: dir };
   const fake = model && (await listen(model));
   if (fake) {
+    if (timeoutMs) env.OPENAI_TIMEOUT_MS = String(timeoutMs);
     env.OPENAI_API_KEY = "local-only";
     env.OPENAI_BASE_URL = fake.url + "/v1";
     env.OPENAI_MODEL = "local";
@@ -124,7 +129,11 @@ async function savedEvents(response: Response) {
   return events;
 }
 
-function reply(res: ServerResponse, content = "local result") {
+function reply(
+  res: ServerResponse,
+  content = "local result",
+  finishReason = "stop",
+) {
   res.setHeader("Content-Type", "application/json");
   res.end(
     JSON.stringify({
@@ -136,7 +145,7 @@ function reply(res: ServerResponse, content = "local result") {
         {
           index: 0,
           message: { role: "assistant", content },
-          finish_reason: "stop",
+          finish_reason: finishReason,
         },
       ],
     }),
@@ -260,6 +269,7 @@ test("409 while model is pending, then releases busy and keeps only accepted run
 });
 
 test("model failure emits error without finish, persists it and releases busy", async (t) => {
+  const logs = captureFailures(t);
   let fail = true;
   const api = await setup(t, (req, res) => {
     req.resume();
@@ -277,8 +287,14 @@ test("model failure emits error without finish, persists it and releases busy", 
   assert.equal(terminal.text, failed.at(-1)?.text);
   assert.deepEqual(failed, [
     { type: "start", id: "n1" },
-    { type: "error", text: "执行失败，请检查模型配置、网络和额度" },
+    {
+      type: "error",
+      code: "unauthorized",
+      nodeId: "n1",
+      text: "模型鉴权失败（401），请检查 API 密钥",
+    },
   ]);
+  checkFailureLog(logs, terminal.runId, "unauthorized");
   fail = false;
   const success = await savedEvents(await api.run());
   assert.equal(success.at(-1)?.type, "finish");
@@ -289,6 +305,7 @@ test("model failure emits error without finish, persists it and releases busy", 
 });
 
 test("disconnect cancels a live stream and allows another run", async (t) => {
+  const logs = captureFailures(t);
   const { api, first: response } = await pendingModel(t);
   const reader = response.body!.getReader();
   let frame = "";
@@ -303,8 +320,9 @@ test("disconnect cancels a live stream and allows another run", async (t) => {
   await t.waitFor(async () => assert.equal((await api.history()).length, 1));
   assert.deepEqual((await api.history())[0].events, [
     { type: "start", id: "n1" },
-    { type: "error", text: "运行已取消或超时" },
+    { type: "error", code: "cancelled", nodeId: "n1", text: "运行已取消" },
   ]);
+  checkFailureLog(logs, (await api.history())[0].id, "cancelled");
   assert.equal((await savedEvents(await api.run())).at(-1)?.type, "finish");
 });
 
@@ -363,4 +381,108 @@ test("SQLite write failure sends failed, logs safe metadata and releases busy", 
   }
   await savedEvents(await api.run());
   assert.equal((await api.history()).length, 1);
+});
+
+function captureFailures(t: TestContext) {
+  const logs: string[] = [];
+  t.mock.method(console, "error", (line: string) => logs.push(line));
+  return logs;
+}
+
+function checkFailureLog(logs: string[], runId: string, code: string) {
+  assert.equal(logs.length, 1);
+  assert.deepEqual(JSON.parse(logs[0]), {
+    level: code === "cancelled" ? "info" : "error",
+    event: "run.execution_failed",
+    mode: "model",
+    nodeId: "n1",
+    runId,
+    code,
+  });
+}
+
+for (const [code, message] of [
+  ["rate_limited", /429/],
+  ["empty_response", /有效文本/],
+  ["truncated", /长度上限/],
+  ["timeout", /超时/],
+  ["execution_failed", /执行失败/],
+] as const) {
+  test(`model ${code} stops downstream work and records safe diagnostics`, async (t) => {
+    const logs = captureFailures(t);
+    let contacted = false;
+    const api = await setup(
+      t,
+      (req, res) => {
+        contacted = true;
+        req.resume();
+        if (code === "timeout") return;
+        if (code === "empty_response") return reply(res, "   ");
+        if (code === "truncated")
+          return reply(res, "private partial output", "length");
+        res.writeHead(code === "rate_limited" ? 429 : 400, {
+          "Content-Type": "application/json",
+          "Retry-After": "0",
+        });
+        res.end(
+          JSON.stringify({ error: { message: "private provider details" } }),
+        );
+      },
+      code === "timeout" ? 500 : undefined,
+    );
+    const snapshot = {
+      task: "private task",
+      steps: example.steps.slice(0, 2),
+      links: example.links.slice(0, 1),
+    };
+    const { events, terminal } = await readRun(
+      await api.request("runs", "POST", snapshot),
+    );
+    assert.ok(contacted);
+    assert.equal(terminal.type, "failed");
+    assert.equal(terminal.stage, "execution");
+    assert.match(terminal.text, message);
+    assert.deepEqual(events, [
+      { type: "start", id: "n1" },
+      { type: "error", code, nodeId: "n1", text: terminal.text },
+    ]);
+    assert.doesNotMatch(
+      JSON.stringify({ events, terminal }),
+      /private|local-only/,
+    );
+    checkFailureLog(logs, terminal.runId, code);
+    const [record] = await api.history();
+    assert.equal(record.id, terminal.runId);
+    assert.deepEqual(record.events, events);
+  });
+}
+
+test("model returning no choices is classified as an empty response at the failing node", async (t) => {
+  const logs = captureFailures(t);
+  let calls = 0;
+  const api = await setup(t, (req, res) => {
+    req.resume();
+    if (++calls === 1) return reply(res);
+    res.setHeader("Content-Type", "application/json");
+    res.end(
+      JSON.stringify({
+        id: "local",
+        model: "local",
+        object: "chat.completion",
+        created: 1,
+        choices: [],
+      }),
+    );
+  });
+  const { events, terminal } = await readRun(
+    await api.request("runs", "POST", {
+      ...flow,
+      steps: example.steps.slice(0, 2),
+      links: example.links.slice(0, 1),
+    }),
+  );
+  assert.equal(terminal.type, "failed");
+  assert.equal(events.at(-1)?.code, "empty_response");
+  assert.equal(events.at(-1)?.nodeId, "n2");
+  assert.equal(JSON.parse(logs[0]).nodeId, "n2");
 });

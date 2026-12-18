@@ -23,6 +23,8 @@ export type RunEvent = {
   type: "start" | "done" | "error" | "finish";
   id?: string;
   text?: string;
+  code?: string;
+  nodeId?: string;
 };
 // Final acknowledgements travel over SSE only. History stores execution events.
 export type RunTerminal =
