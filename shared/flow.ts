@@ -19,31 +19,71 @@ export const flowSchema = z.object({
 });
 export type Flow = z.infer<typeof flowSchema>;
 export type Step = Flow["steps"][number];
-export type RunEvent = {
-  type: "start" | "done" | "error" | "finish";
-  id?: string;
-  text?: string;
-  code?: string;
-  nodeId?: string;
-};
-// Final acknowledgements travel over SSE only. History stores execution events.
-export type RunTerminal =
-  | { type: "saved"; runId: string }
-  | {
-      type: "failed";
-      runId: string;
-      stage: "execution" | "persistence";
-      text: string;
-    };
-export type RunStreamEvent = RunEvent | RunTerminal;
+export const runEventSchema = z
+  .object({
+    type: z.enum(["start", "done", "error", "finish"]),
+    id: id.optional(),
+    text: z.string().optional(),
+    code: z.string().optional(),
+    nodeId: id.optional(),
+  })
+  .refine((event) => {
+    if (event.type === "start") return !!event.id;
+    if (event.type === "done") return !!event.id && !!event.text;
+    if (event.type === "error") return !event.id && !!event.text;
+    return !event.id;
+  });
+export type RunEvent = z.infer<typeof runEventSchema>;
 
-export type Run = {
-  id: string;
-  created: number;
-  flow: Flow;
-  mode: string;
-  events: RunEvent[];
-};
+// Final acknowledgements travel over SSE only. History stores execution events.
+const terminalSchema = z.discriminatedUnion("type", [
+  z.object({ type: z.literal("saved"), runId: z.uuid() }),
+  z.object({
+    type: z.literal("failed"),
+    runId: z.uuid(),
+    stage: z.enum(["execution", "persistence"]),
+    text: z.string().min(1),
+  }),
+]);
+export type RunTerminal = z.infer<typeof terminalSchema>;
+export const streamSchema = z.union([runEventSchema, terminalSchema]);
+export type RunStreamEvent = z.infer<typeof streamSchema>;
+
+const mode = z.enum(["demo", "model"]);
+export const validFlowSchema = flowSchema.refine((flow) => {
+  try {
+    validateGraph(flow);
+    return true;
+  } catch {
+    return false;
+  }
+});
+export const draftSchema = z.object({ flow: validFlowSchema, mode });
+export const runSchema = z
+  .object({
+    id: z.uuid(),
+    created: z.number().int().nonnegative(),
+    flow: validFlowSchema,
+    mode,
+    events: z.array(runEventSchema).min(1),
+  })
+  .refine((run) => {
+    const last = run.events.at(-1)?.type;
+    const ids = new Set(run.flow.steps.map((step) => step.id));
+    return (
+      (last === "finish" || last === "error") &&
+      run.events.every(
+        (e) => (!e.id || ids.has(e.id)) && (!e.nodeId || ids.has(e.nodeId)),
+      )
+    );
+  });
+export type Run = z.infer<typeof runSchema>;
+export const pageSize = 10;
+export const historySchema = z.array(runSchema).max(pageSize);
+export const cursorSchema = z.uuid();
+export const errorSchema = z.object({ error: z.string().min(1) });
+export const savedSchema = z.object({ saved: z.literal(true) });
+
 export const example: Flow = {
   task: "为团队看板添加任务评论功能，支持回复、删除和权限校验。",
   steps: [
@@ -104,4 +144,37 @@ export function validateGraph(flow: Flow) {
     ready.forEach((s) => seen.add(s.id));
   }
   return parents;
+}
+
+// A new source → target closes a cycle exactly when target already reaches source.
+export function connectionIssue(
+  links: Flow["links"],
+  { source, target }: Flow["links"][number],
+) {
+  if (source === target) return "不能将节点连接到自身";
+  if (links.some((link) => link.source === source && link.target === target))
+    return "连线重复";
+  const pending = [target];
+  const seen = new Set<string>();
+  while (pending.length) {
+    const node = pending.pop()!;
+    if (node === source) return "连线会形成循环，已取消";
+    if (seen.has(node)) continue;
+    seen.add(node);
+    for (const link of links)
+      if (link.source === node) pending.push(link.target);
+  }
+}
+
+export function nodeStatus(
+  events: RunEvent[],
+  nodeId: string,
+  running: boolean,
+) {
+  const last = events.findLast((e) => e.id === nodeId);
+  if (last?.type === "done") return "done";
+  const stopped =
+    events.at(-1)?.type === "error" || (!running && events.length > 0);
+  if (last?.type === "start") return stopped ? "interrupted" : "start";
+  return stopped ? "skipped" : "waiting";
 }

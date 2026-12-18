@@ -151,6 +151,16 @@ small {
 .card.done {
   border-color: #50b994;
 }
+.card.interrupted {
+  border-color: #c53446;
+}
+.card.interrupted small,
+.card .failure {
+  color: #b02439;
+}
+.card .failure {
+  margin-left: auto;
+}
 .card.start {
   border-color: var(--accent);
 }
@@ -198,6 +208,14 @@ small {
   height: 11px;
   background: #fff;
   border: 2px solid #9ba9bf;
+}
+.react-flow__handle.connectingto:not(.valid) {
+  background: #ffe4e8;
+  border-color: #c53446;
+}
+.react-flow__handle.connectingto.valid {
+  background: #daf7ed;
+  border-color: #139168;
 }
 .react-flow__edge-path {
   stroke-width: 2;
@@ -295,7 +313,7 @@ p {
   bottom: 35px;
   left: 50%;
   transform: translateX(-50%);
-  z-index: 8;
+  z-index: 12;
   background: #1a2339 !important;
   color: white;
   box-shadow: 0 6px 30px #10183033;
@@ -307,6 +325,10 @@ p {
   display: grid;
   place-items: center;
   z-index: 10;
+}
+.pagination {
+  padding-top: 14px;
+  border-top: 1px solid var(--border);
 }
 article {
   background: white;

@@ -1,0 +1,93 @@
+import assert from "node:assert/strict";
+import { test } from "node:test";
+import {
+  connectionIssue,
+  example,
+  nodeStatus,
+  validateGraph,
+  type RunEvent,
+} from "../shared/flow.ts";
+import { getDraft, getHistory, saveDraft, runFlow } from "../web/api.ts";
+
+test("connection checks agree with server validation for every pair on the example graph", () => {
+  for (const { id: source } of example.steps)
+    for (const { id: target } of example.steps) {
+      const edge = { source, target };
+      const issue = connectionIssue(example.links, edge);
+      const validate = () =>
+        validateGraph({ ...example, links: [...example.links, edge] });
+      if (issue) assert.throws(validate);
+      else assert.doesNotThrow(validate);
+    }
+  assert.match(
+    connectionIssue(example.links, { source: "n1", target: "n1" })!,
+    /自身/,
+  );
+  assert.match(
+    connectionIssue(example.links, { source: "n4", target: "n1" })!,
+    /循环/,
+  );
+  assert.match(
+    connectionIssue(example.links, { source: "n1", target: "n2" })!,
+    /重复/,
+  );
+  assert.equal(
+    connectionIssue(example.links, { source: "n2", target: "n3" }),
+    undefined,
+  );
+});
+
+test("completed siblings stay done while active and unstarted nodes settle on failure or disconnect", () => {
+  const events: RunEvent[] = [
+    { type: "start", id: "n1" },
+    { type: "done", id: "n1", text: "ok" },
+    { type: "start", id: "n2" },
+    { type: "start", id: "n3" },
+  ];
+  const states = (running: boolean) =>
+    example.steps.map((step) => nodeStatus(events, step.id, running));
+  assert.deepEqual(states(true), ["done", "start", "start", "waiting"]);
+  const stopped = ["done", "interrupted", "interrupted", "skipped"];
+  assert.deepEqual(states(false), stopped);
+  events.push({ type: "error", nodeId: "n2", text: "failed" });
+  assert.deepEqual(states(true), stopped);
+  assert.deepEqual(states(false), stopped);
+});
+
+test("client rejects invalid draft, mode, history, cursor and save responses", async (t) => {
+  const cycle = {
+    ...example,
+    links: [...example.links, { source: "n4", target: "n1" }],
+  };
+  const responses = [
+    Response.json({ flow: cycle, mode: "demo" }),
+    Response.json({ flow: example, mode: "unknown" }),
+    Response.json([{ id: "broken" }]),
+    Response.json([], { headers: { "X-Next-Cursor": crypto.randomUUID() } }),
+    Response.json({ saved: false }),
+    new Response("not JSON", { status: 500 }),
+    Response.json({ error: "游标已失效" }, { status: 400 }),
+  ];
+  t.mock.method(globalThis, "fetch", async () => responses.shift());
+  await assert.rejects(getDraft(), /格式错误/);
+  await assert.rejects(getDraft(), /格式错误/);
+  await assert.rejects(getHistory(), /格式错误/);
+  await assert.rejects(getHistory(), /分页/);
+  await assert.rejects(saveDraft(example), /格式错误/);
+  await assert.rejects(getDraft(), /格式错误/);
+  await assert.rejects(getHistory(), /游标已失效/);
+});
+
+test("invalid streams cannot pass malformed events to the UI", async (t) => {
+  t.mock.method(
+    globalThis,
+    "fetch",
+    async () => new Response('data: {"type":"done","id":"n1"}\n\n'),
+  );
+  const seen: RunEvent[] = [];
+  await assert.rejects(
+    runFlow(example, (e) => seen.push(e)),
+    /无法确认/,
+  );
+  assert.deepEqual(seen, []);
+});

@@ -4,7 +4,10 @@ import { example, type RunEvent, type RunStreamEvent } from "../shared/flow.ts";
 import { runFlow } from "../web/api.ts";
 
 const finish = { type: "finish" } as const;
-const saved = { type: "saved", runId: "run-1" } as const;
+const saved = {
+  type: "saved",
+  runId: "f47ac10b-58cc-4372-a567-0e02b2c3d479",
+} as const;
 
 function stream(t: TestContext, events: RunStreamEvent[], close = true) {
   const body = new ReadableStream<Uint8Array>({
@@ -51,7 +54,12 @@ test("client rejects saved without finish", async (t) => {
 test("client shows a persistence failure even after finish", async (t) => {
   stream(t, [
     finish,
-    { type: "failed", stage: "persistence", runId: "run-1", text: "保存失败" },
+    {
+      type: "failed",
+      stage: "persistence",
+      runId: "f47ac10b-58cc-4372-a567-0e02b2c3d479",
+      text: "保存失败",
+    },
   ]);
   await assert.rejects(
     runFlow(example, () => {}),
@@ -65,7 +73,7 @@ test("client waits for the final failure when execution and persistence both fai
     {
       type: "failed",
       stage: "persistence",
-      runId: "run-1",
+      runId: "f47ac10b-58cc-4372-a567-0e02b2c3d479",
       text: "执行失败；运行记录也未能保存",
     },
   ]);

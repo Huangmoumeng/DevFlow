@@ -326,7 +326,7 @@ test("disconnect cancels a live stream and allows another run", async (t) => {
   assert.equal((await savedEvents(await api.run())).at(-1)?.type, "finish");
 });
 
-test("history returns the newest ten snapshots in reverse insertion order", async (t) => {
+test("history uses stable newest-first cursors across inserts and draft updates", async (t) => {
   const api = await setup(t, (req, res) => {
     req.resume();
     reply(res);
@@ -338,10 +338,33 @@ test("history returns the newest ten snapshots in reverse insertion order", asyn
     );
     assert.equal(stream.at(-1)?.type, "finish");
   }
+  const first = await api.request("runs");
+  const runs: Run[] = await first.json();
   assert.deepEqual(
-    (await api.history()).map((run) => run.flow.task),
+    runs.map((run) => run.flow.task),
     tasks.slice(1).reverse(),
   );
+  const cursor = first.headers.get("X-Next-Cursor");
+  assert.equal(cursor, runs.at(-1)?.id);
+  await savedEvents(await api.run());
+  await api.request("flow", "PUT", flow);
+  await api.restart();
+  const older = await api.request("runs?before=" + cursor);
+  assert.equal(older.status, 200);
+  assert.equal(older.headers.get("X-Next-Cursor"), null);
+  const last: Run[] = await older.json();
+  assert.deepEqual(
+    last.map((run) => run.flow.task),
+    [tasks[0]],
+  );
+  for (const invalid of [
+    "draft",
+    "",
+    crypto.randomUUID(),
+    cursor + "&before=" + cursor,
+  ]) {
+    await assertApiError(await api.request("runs?before=" + invalid), 400);
+  }
 });
 
 test("SQLite write failure sends failed, logs safe metadata and releases busy", async (t) => {
@@ -485,4 +508,82 @@ test("model returning no choices is classified as an empty response at the faili
   assert.equal(events.at(-1)?.code, "empty_response");
   assert.equal(events.at(-1)?.nodeId, "n2");
   assert.equal(JSON.parse(logs[0]).nodeId, "n2");
+});
+
+async function assertApiError(response: Response, status: number) {
+  assert.equal(response.status, status);
+  assert.match(
+    response.headers.get("content-type") ?? "",
+    /^application\/json/,
+  );
+  const body = await response.json();
+  assert.deepEqual(Object.keys(body), ["error"]);
+  assert.equal(typeof body.error, "string");
+  assert.doesNotMatch(body.error, /private|SQLITE|<html>/);
+}
+
+test("API errors use JSON for invalid requests, missing routes and parser failures", async (t) => {
+  const api = await setup(t);
+  await assertApiError(await api.request("unknown"), 404);
+  await assertApiError(
+    await api.request("flow", "PUT", flow, { "Sec-Fetch-Site": "cross-site" }),
+    403,
+  );
+  await assertApiError(
+    await api.request("flow", "PUT", { task: "x".repeat(270000) }),
+    413,
+  );
+  await assertApiError(
+    await fetch(api.url + "/api/runs", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: '{"private":',
+    }),
+    400,
+  );
+  assert.deepEqual(await api.history(), []);
+});
+
+test("unversioned SQLite documents remain readable and new writes use v1", async (t) => {
+  const api = await setup(t, (req, res) => {
+    req.resume();
+    reply(res);
+  });
+  await api.request("flow", "PUT", flow);
+  await savedEvents(await api.run());
+  const [latest] = await api.history();
+  const old = { ...latest, id: crypto.randomUUID() };
+  const db = new DatabaseSync(api.database);
+  try {
+    const get = db.prepare("SELECT body FROM docs WHERE id=?");
+    for (const [id, data] of [
+      ["draft", flow],
+      [latest.id, latest],
+    ] as const) {
+      assert.deepEqual(JSON.parse(String(get.get(id)?.body)), {
+        version: 1,
+        data,
+      });
+    }
+    const put = db.prepare("INSERT OR REPLACE INTO docs VALUES (?,?)");
+    put.run("draft", JSON.stringify(example));
+    put.run(old.id, JSON.stringify(old));
+    await api.restart();
+    assert.deepEqual(await api.draft(), { flow: example, mode: "model" });
+    assert.deepEqual(await api.history(), [old, latest]);
+    assert.equal((await api.request("flow", "PUT", flow)).status, 200);
+    assert.deepEqual(JSON.parse(String(get.get("draft")?.body)), {
+      version: 1,
+      data: flow,
+    });
+    const unsupported = JSON.stringify({ version: 99, data: "private" });
+    put.run("draft", unsupported);
+    await assertApiError(await api.request("flow"), 500);
+    await assertApiError(await api.request("flow", "PUT", flow), 500);
+    assert.equal(get.get("draft")?.body, unsupported);
+    put.run(old.id, "private bad JSON");
+    await assertApiError(await api.request("runs"), 500);
+  } finally {
+    db.close();
+  }
 });

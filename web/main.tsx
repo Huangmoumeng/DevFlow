@@ -13,9 +13,11 @@ import {
   ReactFlowProvider,
   type Node,
   type NodeProps,
+  type OnConnectEnd,
   type Edge,
 } from "@xyflow/react";
 import {
+  CircleX,
   Workflow,
   Play,
   Plus,
@@ -38,14 +40,26 @@ import {
 import "@xyflow/react/dist/style.css";
 import "./style.css";
 import {
+  connectionIssue,
+  nodeStatus,
   example,
   validateGraph,
   type Flow,
   type Step,
-  type Run,
   type RunEvent,
 } from "../shared/flow";
-import { request, runFlow } from "./api";
+import { getDraft, getHistory, saveDraft, runFlow } from "./api";
+
+const statusLabels = {
+  waiting: "等待",
+  start: "执行中",
+  done: "已完成",
+  interrupted: "已中断",
+  skipped: "未执行",
+};
+type HistoryPage = Awaited<ReturnType<typeof getHistory>> & {
+  cursors: string[];
+};
 
 const icons = {
   plan: ListChecks,
@@ -62,7 +76,7 @@ const names = {
   custom: "Agent",
 };
 type CardNode = Node<
-  { step: Step; status?: string; active?: boolean },
+  { step: Step; status?: ReturnType<typeof nodeStatus>; active?: boolean },
   "agent"
 >;
 function Card({ data }: NodeProps<CardNode>) {
@@ -70,6 +84,9 @@ function Card({ data }: NodeProps<CardNode>) {
   const Icon = icons[role];
   return (
     <div
+      aria-label={
+        data.status ? label + " · " + statusLabels[data.status] : label
+      }
       className={["card", data.active ? "focus" : "", data.status].join(" ")}
     >
       <Handle type="target" position={Position.Top} />
@@ -78,12 +95,17 @@ function Card({ data }: NodeProps<CardNode>) {
       </span>
       <div>
         <strong>{label}</strong>
-        <small>{names[role]} </small>
+        <small>
+          {names[role]}
+          {data.status && " · " + statusLabels[data.status]}
+        </small>
       </div>
       {data.status === "done" ? (
         <Check className="ok" size={17} />
       ) : data.status === "start" ? (
         <Loader className="spin" size={17} />
+      ) : data.status === "interrupted" ? (
+        <CircleX className="failure" size={17} />
       ) : (
         <span className="dot" />
       )}
@@ -111,7 +133,8 @@ function Studio() {
   const [snapshot, setSnapshot] = useState(example);
   const [events, setEvents] = useState<RunEvent[]>([]);
   const [notice, say] = useState("");
-  const [history, setHistory] = useState<Run[] | null>(null);
+  const [history, setHistory] = useState<HistoryPage | null>(null);
+  const [paging, setPaging] = useState(false);
   const [tab, setTab] = useState<"config" | "result">("config");
   const { fitView } = useReactFlow();
   const current = nodes.find((n) => n.id === active)?.data.step;
@@ -133,14 +156,40 @@ function Studio() {
     fit();
   }
   useEffect(() => {
-    request("flow")
-      .then((res) => res.json())
+    getDraft()
       .then((data) => {
         load(data.flow);
         setMode(data.mode);
       })
-      .catch(() => say("无法连接后端，请确认 API 已启动后刷新"));
+      .catch((e) =>
+        say(
+          e instanceof TypeError
+            ? "无法连接后端，请确认 API 已启动后刷新"
+            : e.message,
+        ),
+      );
   }, []);
+  const explainConnection: OnConnectEnd = (
+    _,
+    { fromHandle, toHandle, isValid },
+  ) => {
+    if (
+      isValid ||
+      !fromHandle ||
+      !toHandle ||
+      fromHandle.type === toHandle.type
+    )
+      return;
+    const [source, target] =
+      fromHandle.type === "source"
+        ? [fromHandle, toHandle]
+        : [toHandle, fromHandle];
+    const issue = connectionIssue(edges, {
+      source: source.nodeId,
+      target: target.nodeId,
+    });
+    if (issue) say(issue);
+  };
   function edit(field: "label" | "prompt", value: string) {
     setNodes((ns) =>
       ns.map((n) =>
@@ -177,6 +226,17 @@ function Studio() {
       say((e as Error).message);
     }
   }
+  async function showPage(cursors: string[]) {
+    setPaging(true);
+    try {
+      const page = await getHistory(cursors.at(-1));
+      setHistory((current) =>
+        current === history ? { ...page, cursors } : current,
+      );
+    } finally {
+      setPaging(false);
+    }
+  }
   async function run() {
     validateGraph(flow);
     setSnapshot(flow);
@@ -193,22 +253,15 @@ function Studio() {
       setBusy(false);
     }
   }
-  function results(f: Flow, list: RunEvent[]) {
+  function results(f: Flow, list: RunEvent[], running = false) {
     return f.steps.map((step) => {
+      const status = nodeStatus(list, step.id, running);
       const e = list.findLast((item) => item.id === step.id);
       return (
         <details key={step.id} open={e?.type === "done"}>
           <summary>
             {step.label}
-            <small>
-              {e?.type === "done"
-                ? "已完成"
-                : e?.type === "start"
-                  ? list.at(-1)?.type === "error"
-                    ? "已中断"
-                    : "执行中"
-                  : "等待"}
-            </small>
+            <small>{statusLabels[status]}</small>
           </summary>
           {e?.text && <pre>{e.text}</pre>}
         </details>
@@ -228,12 +281,8 @@ function Studio() {
         <strong className="title">需求到代码审查</strong>
         <div className="spacer" />
         <button
-          disabled={locked}
-          onClick={() =>
-            perform(async () =>
-              setHistory(await (await request("runs")).json()),
-            )
-          }
+          disabled={locked || paging}
+          onClick={() => perform(() => showPage([]))}
         >
           <History />
           历史
@@ -242,7 +291,7 @@ function Studio() {
           disabled={locked}
           onClick={() =>
             perform(async () => {
-              await request("flow", "PUT", flow);
+              await saveDraft(flow);
               say("工作流已保存");
             })
           }
@@ -286,9 +335,7 @@ function Studio() {
                 active: n.id === active,
                 status:
                   busy || tab === "result"
-                    ? events.findLast(
-                        (e) => e.id === n.id && (busy || e.type === "done"),
-                      )?.type
+                    ? nodeStatus(events, n.id, busy)
                     : undefined,
               },
             }))}
@@ -306,7 +353,14 @@ function Studio() {
               select(n.id);
               if (!busy) setTab("config");
             }}
-            onConnect={(c) => setEdges((es) => addEdge(c, es))}
+            onConnectStart={() => say("")}
+            onClickConnectStart={() => say("")}
+            isValidConnection={(c) => !connectionIssue(edges, c)}
+            onConnectEnd={explainConnection}
+            onClickConnectEnd={explainConnection}
+            onConnect={(c) =>
+              setEdges((es) => (connectionIssue(es, c) ? es : addEdge(c, es)))
+            }
             fitView
             fitViewOptions={{ padding: 0.24, maxZoom: 1.1 }}
             minZoom={0.15}
@@ -410,7 +464,7 @@ function Studio() {
                 )}
               </>
             ) : events.length ? (
-              results(snapshot, events)
+              results(snapshot, events, busy)
             ) : (
               <p>点击「运行工作流」查看各个节点的输出。</p>
             )}
@@ -425,16 +479,19 @@ function Studio() {
       )}
       {history && (
         <div className="mask" onClick={() => setHistory(null)}>
-          <article onClick={(e) => e.stopPropagation()}>
+          <article
+            key={history.cursors.length}
+            onClick={(e) => e.stopPropagation()}
+          >
             <div className="line">
-              <h3>最近 10 次运行</h3>
+              <h3>运行历史 · 第 {history.cursors.length + 1} 页</h3>
               <button onClick={() => setHistory(null)}>
                 <X />
                 关闭
               </button>
             </div>
-            {!history.length && <p>还没有运行记录。</p>}
-            {history.map((r) => (
+            {!history.runs.length && <p>还没有运行记录。</p>}
+            {history.runs.map((r) => (
               <details key={r.id}>
                 <summary>
                   {r.flow.task}
@@ -448,6 +505,26 @@ function Studio() {
                 {results(r.flow, r.events)}
               </details>
             ))}
+            {(history.cursors.length > 0 || history.next) && (
+              <div className="line pagination">
+                <button
+                  disabled={paging || !history.cursors.length}
+                  onClick={() =>
+                    perform(() => showPage(history.cursors.slice(0, -1)))
+                  }
+                >
+                  上一页
+                </button>
+                <button
+                  disabled={paging || !history.next}
+                  onClick={() =>
+                    perform(() => showPage([...history.cursors, history.next!]))
+                  }
+                >
+                  下一页
+                </button>
+              </div>
+            )}
           </article>
         </div>
       )}

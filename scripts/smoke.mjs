@@ -48,6 +48,31 @@ try {
   await page.waitForTimeout(450);
   if (process.env.SCREENSHOT)
     await page.screenshot({ path: process.env.SCREENSHOT });
+  async function connect(source, target) {
+    const handle = (id, type) =>
+      page.locator(`.react-flow__handle.${type}[data-nodeid="${id}"]`);
+    const start = await handle(source, "source").boundingBox();
+    const end = await handle(target, "target").boundingBox();
+    assert.ok(start && end);
+    await page.mouse.move(
+      start.x + start.width / 2,
+      start.y + start.height / 2,
+    );
+    await page.mouse.down();
+    await page.mouse.move(end.x + end.width / 2, end.y + end.height / 2, {
+      steps: 16,
+    });
+    await page.mouse.up();
+  }
+  await connect("n4", "n1");
+  await page.getByText("连线会形成循环，已取消").waitFor();
+  await connect("n2", "n2");
+  await page.getByText("不能将节点连接到自身").waitFor();
+  assert.equal(await page.locator(".react-flow__edge").count(), 4);
+  await connect("n2", "n3");
+  await page.locator(".react-flow__edge").nth(4).waitFor({ state: "attached" });
+  await page.reload();
+  await page.getByText("演示模式").waitFor();
   await page.getByText("添加节点").click();
   assert.equal(await page.locator(".card").count(), 5);
   await page.getByLabel("删除节点").click();
@@ -85,11 +110,66 @@ try {
   );
   assert.equal(await page.locator("aside pre").count(), 4);
   await page.getByText("历史", { exact: true }).click();
-  await page.getByText("最近 10 次运行").waitFor();
+  await page.getByText("运行历史 · 第 1 页").waitFor();
   assert.equal(await page.locator("article > details").count(), 1);
+  await page.getByText("关闭", { exact: true }).click();
+
+  // Seed the disposable history with ten more runs, then follow both cursors.
+  const historyDb = new DatabaseSync(join(dir, "devflow.sqlite"));
+  try {
+    historyDb.exec("DROP TRIGGER reject_run");
+    const row = historyDb
+      .prepare("SELECT body FROM docs WHERE id!='draft'")
+      .get();
+    const record = JSON.parse(row.body);
+    const insert = historyDb.prepare("INSERT INTO docs VALUES (?,?)");
+    for (let i = 0; i < 10; i++) {
+      record.data.id = crypto.randomUUID();
+      record.data.flow.task = "翻页测试 " + i;
+      insert.run(record.data.id, JSON.stringify(record));
+    }
+  } finally {
+    historyDb.close();
+  }
+  await page.getByText("历史", { exact: true }).click();
+  await page.getByText("下一页").click();
+  await page.getByText("运行历史 · 第 2 页").waitFor();
+  assert.equal(await page.locator("article > details").count(), 1);
+  assert.ok(await page.getByText("下一页").isDisabled());
+  await page.getByText("上一页").click();
+  await page.getByText("运行历史 · 第 1 页").waitFor();
+  assert.equal(await page.locator("article > details").count(), 10);
+  await page.getByText("关闭", { exact: true }).click();
+
+  await page.route("**/api/runs", (route) =>
+    route.fulfill({
+      contentType: "text/event-stream",
+      body: [
+        { type: "start", id: "n1" },
+        { type: "error", nodeId: "n1", text: "模拟中断" },
+        {
+          type: "failed",
+          runId: crypto.randomUUID(),
+          stage: "execution",
+          text: "模拟中断",
+        },
+      ]
+        .map((event) => "data: " + JSON.stringify(event) + "\n\n")
+        .join(""),
+    }),
+  );
+  await page.getByText("运行工作流", { exact: true }).click();
+  await page.getByText("模拟中断", { exact: true }).waitFor();
+  await page
+    .locator(".card.interrupted")
+    .getByText(/已中断/)
+    .waitFor();
+  await page.locator("aside").getByText("已中断").waitFor();
+  assert.equal(await page.locator(".card.skipped").count(), 3);
+  assert.equal(await page.locator("aside").getByText("未执行").count(), 3);
   assert.deepEqual(errors, []);
   console.log(
-    "PASS · edit, persistence, graph execution, history, failed save",
+    "PASS · connections, edit, persistence, execution, pagination, failed save, interrupted nodes",
   );
 } finally {
   await browser?.close();

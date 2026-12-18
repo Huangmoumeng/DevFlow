@@ -1,12 +1,12 @@
-import express from "express";
-import { DatabaseSync } from "node:sqlite";
+import express, { type ErrorRequestHandler } from "express";
+import { openStore } from "./store.ts";
 import { join, resolve } from "node:path";
 import { root } from "./config.ts";
 import { classifyFailure } from "./failures.ts";
-import { mkdirSync } from "node:fs";
+
 import {
   flowSchema,
-  example,
+  cursorSchema,
   validateGraph,
   type Run,
   type RunEvent,
@@ -17,40 +17,36 @@ import { demo, execute, modelAgent } from "./engine.ts";
 
 export function createApp(env: NodeJS.ProcessEnv = process.env) {
   const folder = resolve(root, env.DEVFLOW_DATA_DIR || ".data");
-  mkdirSync(folder, { recursive: true });
-  const db = new DatabaseSync(join(folder, "devflow.sqlite"));
-  db.exec(
-    "CREATE TABLE IF NOT EXISTS docs (id TEXT PRIMARY KEY, body TEXT NOT NULL)",
-  );
-  const save = db.prepare("INSERT OR REPLACE INTO docs VALUES (?,?)");
-  const read = db.prepare("SELECT body FROM docs WHERE id=?");
+  const store = openStore(folder);
   const mode = env.OPENAI_API_KEY?.trim() ? "model" : "demo";
   const app = express();
-  app.use(express.json({ limit: "256kb" }));
+
   app.use("/api", (req, res, next) => {
+    res.setHeader("Cache-Control", "no-store");
     const host = req.hostname;
     if (!["127.0.0.1", "localhost", "[::1]"].includes(host))
-      return res.sendStatus(403);
+      return res.status(403).json({ error: "请求来源或内容类型不受支持" });
     if (
       req.method !== "GET" &&
       (!req.is("application/json") ||
         req.get("sec-fetch-site") === "cross-site")
     )
-      return res.sendStatus(403);
-    res.setHeader("Cache-Control", "no-store");
+      return res.status(403).json({ error: "请求来源或内容类型不受支持" });
     next();
   });
+  app.use("/api", express.json({ limit: "256kb" }));
   app.get("/api/flow", (_, res) => {
-    const doc = read.get("draft");
-    res.json({ flow: doc ? JSON.parse(String(doc.body)) : example, mode });
+    res.json({ flow: store.draft(), mode });
   });
-  app.get("/api/runs", (_, res) => {
-    const rows = db
-      .prepare(
-        "SELECT body FROM docs WHERE id!='draft' ORDER BY rowid DESC LIMIT 10",
-      )
-      .all();
-    res.json(rows.map((row) => JSON.parse(String(row.body))));
+  app.get("/api/runs", (req, res) => {
+    const before = cursorSchema.optional().safeParse(req.query.before);
+    if (!before.success)
+      return res.status(400).json({ error: "历史游标格式错误" });
+    const page = store.history(before.data);
+    if (!page)
+      return res.status(400).json({ error: "历史游标已失效，请重新打开历史" });
+    if (page.next) res.setHeader("X-Next-Cursor", page.next);
+    res.json(page.runs);
   });
   app.put("/api/flow", (req, res) => {
     const flow = flowSchema.safeParse(req.body);
@@ -63,7 +59,7 @@ export function createApp(env: NodeJS.ProcessEnv = process.env) {
     } catch (e) {
       return res.status(400).json({ error: (e as Error).message });
     }
-    save.run("draft", JSON.stringify(flow.data));
+    store.saveDraft(flow.data);
     res.json({ saved: true });
   });
 
@@ -145,7 +141,7 @@ export function createApp(env: NodeJS.ProcessEnv = process.env) {
 
     let terminal: RunTerminal;
     try {
-      save.run(run.id, JSON.stringify(run));
+      store.saveRun(run);
       terminal = executionError
         ? {
             type: "failed",
@@ -179,6 +175,20 @@ export function createApp(env: NodeJS.ProcessEnv = process.env) {
     send(terminal);
     res.end();
   });
+  app.use("/api", (_, res) => res.status(404).json({ error: "接口不存在" }));
+  const handleError: ErrorRequestHandler = (error, _req, res, next) => {
+    if (res.headersSent) return next(error);
+    if (error.type === "entity.parse.failed")
+      return res.status(400).json({ error: "请求中的 JSON 格式错误" });
+    if (error.status === 413)
+      return res.status(413).json({ error: "请求内容超过 256 KB" });
+    if (error.status === 415)
+      return res.status(415).json({ error: "不支持该请求编码" });
+    res
+      .status(500)
+      .json({ error: "服务端数据读写失败，请检查数据库与数据版本" });
+  };
+  app.use("/api", handleError);
   app.use(express.static(join(root, "dist", "web")));
-  return { app, mode, close: () => db.close() };
+  return { app, mode, close: store.close };
 }

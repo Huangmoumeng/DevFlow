@@ -1,14 +1,49 @@
-import type { Flow, RunEvent, RunStreamEvent } from "../shared/flow";
+import type { z } from "zod";
+import {
+  cursorSchema,
+  draftSchema,
+  errorSchema,
+  historySchema,
+  savedSchema,
+  streamSchema,
+  type Flow,
+  type RunEvent,
+} from "../shared/flow";
 
-export async function request(path: string, method = "GET", body?: Flow) {
+async function json<T>(res: Response, schema: z.ZodType<T>) {
+  const parsed = schema.safeParse(await res.json().catch(() => null));
+  if (!parsed.success) throw Error("服务响应格式错误，请检查前后端版本");
+  return parsed.data;
+}
+
+async function request(path: string, method = "GET", body?: Flow) {
   const res = await fetch("/api/" + path, {
     method,
     headers: { "Content-Type": "application/json" },
     body: JSON.stringify(body),
   });
-  if (!res.ok) throw Error((await res.json()).error || "请求失败");
+  if (!res.ok) throw Error((await json(res, errorSchema)).error);
   return res;
 }
+export async function getDraft() {
+  return json(await request("flow"), draftSchema);
+}
+export async function saveDraft(flow: Flow) {
+  return json(await request("flow", "PUT", flow), savedSchema);
+}
+export async function getHistory(before?: string) {
+  const res = await request(
+    before ? "runs?before=" + encodeURIComponent(before) : "runs",
+  );
+  const runs = await json(res, historySchema);
+  const next = cursorSchema
+    .nullable()
+    .safeParse(res.headers.get("X-Next-Cursor"));
+  if (!next.success || (next.data && next.data !== runs.at(-1)?.id))
+    throw Error("历史分页信息无效");
+  return { runs, next: next.data };
+}
+
 export async function runFlow(flow: Flow, emit: (event: RunEvent) => void) {
   const res = await request("runs", "POST", flow);
   const reader = res.body!.pipeThrough(new TextDecoderStream()).getReader();
@@ -25,7 +60,16 @@ export async function runFlow(flow: Flow, emit: (event: RunEvent) => void) {
       const blocks = buffer.split("\n\n");
       buffer = blocks.pop()!;
       for (const block of blocks) {
-        const e: RunStreamEvent = JSON.parse(block.slice(6));
+        if (!block.startsWith("data: ")) throw Error(unconfirmed);
+        let raw: unknown;
+        try {
+          raw = JSON.parse(block.slice(6));
+        } catch {
+          throw Error(unconfirmed);
+        }
+        const parsed = streamSchema.safeParse(raw);
+        if (!parsed.success) throw Error(unconfirmed);
+        const e = parsed.data;
         if (e.type === "failed") throw Error(e.text);
         if (e.type === "saved") {
           if (outcome !== "finish" || !e.runId) throw Error(unconfirmed);
