@@ -41,9 +41,10 @@ async function setup(
   t: TestContext,
   model?: RequestListener,
   timeoutMs?: number,
+  overrides: NodeJS.ProcessEnv = {},
 ) {
   const dir = mkdtempSync(join(tmpdir(), "devflow-api-"));
-  const env: NodeJS.ProcessEnv = { DEVFLOW_DATA_DIR: dir };
+  const env: NodeJS.ProcessEnv = { ...overrides, DEVFLOW_DATA_DIR: dir };
   const fake = model && (await listen(model));
   if (fake) {
     if (timeoutMs) env.OPENAI_TIMEOUT_MS = String(timeoutMs);
@@ -694,6 +695,18 @@ test("local fake model receives numbered lines and invalid references stop downs
       review: { files: [source], allowModel: true },
     });
   const events = await savedEvents(await run());
+  assert.equal((await api.history())[0].metrics?.measuredResponses, 0);
+  assert.equal((await api.history())[0].metrics?.estimatedUsd, undefined);
+  assert.deepEqual(
+    (await api.history())[0].metrics?.nodes.map((node) => [
+      node.jsonCompliant,
+      node.citationsValid,
+    ]),
+    [
+      [true, true],
+      [true, true],
+    ],
+  );
   const message = JSON.parse(JSON.parse(inputs[0]).messages.at(-1).content);
   assert.deepEqual(message.files[0].lines[1], [2, "// TODO: verify input"]);
   assert.equal(message.files[0].path, source.path);
@@ -708,8 +721,70 @@ test("local fake model receives numbered lines and invalid references stop downs
   assert.equal(failed.at(-1)?.code, "invalid_citation");
   assert.equal(inputs.length, 3);
   checkFailureLog(logs, terminal.runId, "invalid_citation");
+  const failureMetrics = (await api.history())[0].metrics;
+  assert.equal(failureMetrics?.nodes[0].jsonCompliant, true);
+  assert.equal(failureMetrics.nodes[0].citationsValid, false);
   assert.doesNotMatch(
     JSON.stringify(await api.history()),
     /private source marker/,
+  );
+});
+
+test("history stores provider usage, measured latency, estimated cost and HTTP retries", async (t) => {
+  let requests = 0;
+  const api = await setup(
+    t,
+    (req, res) => {
+      req.resume();
+      if (++requests === 1) {
+        res.writeHead(429, {
+          "Content-Type": "application/json",
+          "Retry-After": "0",
+        });
+        res.end(JSON.stringify({ error: { message: "retry" } }));
+        return;
+      }
+      res.setHeader("Content-Type", "application/json");
+      res.end(
+        JSON.stringify({
+          id: "local",
+          object: "chat.completion",
+          model: "local",
+          created: 1,
+          choices: [
+            {
+              index: 0,
+              message: { role: "assistant", content: "result" },
+              finish_reason: "stop",
+            },
+          ],
+          usage: {
+            prompt_tokens: 200,
+            completion_tokens: 100,
+            total_tokens: 300,
+          },
+        }),
+      );
+    },
+    undefined,
+    { OPENAI_INPUT_USD_PER_MTOK: "2", OPENAI_OUTPUT_USD_PER_MTOK: "6" },
+  );
+  await savedEvents(await api.run());
+  await api.restart();
+  const [record] = await api.history();
+  const metrics = record.metrics!;
+  assert.equal(requests, 2);
+  assert.equal(metrics.requests, 2);
+  assert.equal(metrics.retries, 1);
+  assert.equal(metrics.measuredResponses, 1);
+  assert.equal(metrics.inputTokens, 200);
+  assert.equal(metrics.outputTokens, 100);
+  assert.equal(metrics.estimatedUsd, 0.001);
+  assert.deepEqual(metrics.nodes[0].usage, { input: 200, output: 100 });
+  assert.equal(metrics.nodes[0].nodeId, "n1");
+  assert.equal(metrics.nodes[0].outcome, "done");
+  assert.ok(
+    metrics.nodes[0].durationMs > 0 &&
+      metrics.durationMs >= metrics.nodes[0].durationMs,
   );
 });

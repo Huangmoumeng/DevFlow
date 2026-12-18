@@ -125,6 +125,28 @@ npm start
 
 ## 验证
 
+### 离线评测与运行指标
+
+评测集包含 2 组受控代码仓库、8 个文件和 24 个已标注的逻辑缺陷。标注包含文件、行号、类型和严重度。评测通过真实的 Express、LangGraph 和 SQLite 流程运行，比较同一组输入上的基础提示词 A 与逐项核对行为约定的提示词 B。[评测标注](eval/labels.json)
+
+```sh
+npm run eval
+npm run eval -- --mode live
+```
+
+- 默认 `stub` 启动本地假模型，验证两组输出可产生不同的定位分数。一次已运行的回归中，固定样本的缺陷位置召回分别为 20/24 和 24/24。这组数字用于验证计分逻辑，真实模型表现有待实测。[Stub A/B 报告](docs/eval-stub.md)
+- `live` 从项目根目录的 `.env` 或进程环境读取 `OPENAI_API_KEY`、`OPENAI_MODEL` 和可选的 `OPENAI_BASE_URL`。评测默认固定温度为 0，可设 `OPENAI_TEMPERATURE`。报告注明模型、执行日期、提示词版本、数据摘要和样本量。输出写入 `.data/eval/`，用 `--out` 可指定其他目录。
+- 报告分别列出 JSON 格式合规、引用合法性、位置命中率及缺陷位置召回率。位置匹配要求引用完整覆盖标注行。引用的意见是否成立由人工核对。按代码和行号检查抽样结果，将 JSON 中的 `findingIds[].id` 映射为 `true_positive` 或 `false_positive`，保存为 JSON 对象后离线重新计分。未复核时显示「未测」。
+
+```sh
+npm run eval -- --from .data/eval/live.json --adjudications review-decisions.json --out .data/eval/reviewed
+```
+
+- 新运行的历史记录包含可选 `metrics` 字段，旧历史可直接读取。节点计时涵盖模型调用和重试，运行计时涵盖工作流执行，单位为毫秒。界面展示已报告 token 和重试数，完整的节点指标可从历史 API 读取。连接中断或并行分支被取消时，节点指标可能不完整。
+- 设置 `OPENAI_INPUT_USD_PER_MTOK` 和 `OPENAI_OUTPUT_USD_PER_MTOK` 可估算已报告用量，每百万 token 的单位为美元。服务商缺少用量时不估算该节点。估算不包含缓存折扣或服务商未报告的请求费用。
+
+### 工程测试
+
 - `npm run test:dist` 在构建后用临时目录和随机端口验证跨目录启动、静态资源、API、数据库及运行历史。
 - 开发测试先使用完整的 `npm ci` 安装依赖。`npm test` 包含 [API 集成测试](server/api.test.ts)，用本地假模型验证错误分类、日志脱敏、节点中止和恢复，无需真实密钥。
 - `npm run build` 后运行 `npm run smoke`，用编译后的服务、临时数据库和随机端口验证浏览器流程。默认使用本机 Edge，可设置 `BROWSER_CHANNEL=chrome` 切换 Chrome。测试会主动触发一次写入失败，日志中的 `run.save_failed` 属于预期行为。

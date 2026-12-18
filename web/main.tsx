@@ -538,6 +538,16 @@ function Studio() {
                 {r.events.at(-1)?.type === "error" && (
                   <p>{r.events.at(-1)?.text}</p>
                 )}
+                {r.metrics && (
+                  <p>
+                    {Math.round(r.metrics.durationMs)} ms · 重试{" "}
+                    {r.metrics.retries} 次
+                    {r.metrics.measuredResponses > 0 &&
+                      ` · 已报告 token ${r.metrics.inputTokens} 入 / ${r.metrics.outputTokens} 出`}
+                    {r.metrics.estimatedUsd !== undefined &&
+                      ` · 估算 USD ${r.metrics.estimatedUsd.toFixed(6)}`}
+                  </p>
+                )}
                 {results(r.flow, r.events)}
               </details>
             ))}

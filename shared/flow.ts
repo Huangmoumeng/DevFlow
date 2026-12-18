@@ -1,4 +1,5 @@
 import { citationSchema } from "./repository.ts";
+import { runMetricsSchema } from "./metrics.ts";
 import { z } from "zod";
 
 const id = z.string().regex(/^n[a-z0-9-]{1,50}$/);
@@ -69,6 +70,7 @@ export const runSchema = z
     flow: validFlowSchema,
     mode,
     events: z.array(runEventSchema).min(1),
+    metrics: runMetricsSchema.optional(),
   })
   .refine((run) => {
     const last = run.events.at(-1)?.type;

@@ -1,0 +1,206 @@
+[
+  {
+    "id": "order-tools",
+    "files": ["cart.ts", "dates.ts", "invoice.ts", "quantities.ts"],
+    "defects": [
+      {
+        "id": "lineTotal",
+        "path": "cart.ts",
+        "start": 3,
+        "end": 3,
+        "type": "calculation",
+        "severity": "high"
+      },
+      {
+        "id": "freeShipping",
+        "path": "cart.ts",
+        "start": 8,
+        "end": 8,
+        "type": "boundary",
+        "severity": "medium"
+      },
+      {
+        "id": "itemCount",
+        "path": "cart.ts",
+        "start": 13,
+        "end": 13,
+        "type": "counting",
+        "severity": "medium"
+      },
+      {
+        "id": "monthIndex",
+        "path": "dates.ts",
+        "start": 3,
+        "end": 3,
+        "type": "boundary",
+        "severity": "medium"
+      },
+      {
+        "id": "isWeekend",
+        "path": "dates.ts",
+        "start": 8,
+        "end": 8,
+        "type": "conditions",
+        "severity": "medium"
+      },
+      {
+        "id": "totalMinutes",
+        "path": "dates.ts",
+        "start": 13,
+        "end": 13,
+        "type": "unit",
+        "severity": "high"
+      },
+      {
+        "id": "amountDue",
+        "path": "invoice.ts",
+        "start": 3,
+        "end": 3,
+        "type": "calculation",
+        "severity": "high"
+      },
+      {
+        "id": "printName",
+        "path": "invoice.ts",
+        "start": 8,
+        "end": 8,
+        "type": "format",
+        "severity": "low"
+      },
+      {
+        "id": "remaining",
+        "path": "invoice.ts",
+        "start": 13,
+        "end": 13,
+        "type": "calculation",
+        "severity": "medium"
+      },
+      {
+        "id": "stockAvailable",
+        "path": "quantities.ts",
+        "start": 3,
+        "end": 3,
+        "type": "boundary",
+        "severity": "high"
+      },
+      {
+        "id": "firstIndex",
+        "path": "quantities.ts",
+        "start": 8,
+        "end": 8,
+        "type": "boundary",
+        "severity": "medium"
+      },
+      {
+        "id": "displayPercent",
+        "path": "quantities.ts",
+        "start": 13,
+        "end": 13,
+        "type": "unit",
+        "severity": "medium"
+      }
+    ]
+  },
+  {
+    "id": "journal-tools",
+    "files": ["counters.ts", "display.ts", "series.ts", "units.ts"],
+    "defects": [
+      {
+        "id": "difference",
+        "path": "counters.ts",
+        "start": 3,
+        "end": 3,
+        "type": "calculation",
+        "severity": "high"
+      },
+      {
+        "id": "nextPage",
+        "path": "counters.ts",
+        "start": 8,
+        "end": 8,
+        "type": "boundary",
+        "severity": "medium"
+      },
+      {
+        "id": "isComplete",
+        "path": "counters.ts",
+        "start": 13,
+        "end": 13,
+        "type": "boundary",
+        "severity": "medium"
+      },
+      {
+        "id": "initial",
+        "path": "display.ts",
+        "start": 3,
+        "end": 3,
+        "type": "format",
+        "severity": "low"
+      },
+      {
+        "id": "joinLabels",
+        "path": "display.ts",
+        "start": 8,
+        "end": 8,
+        "type": "format",
+        "severity": "medium"
+      },
+      {
+        "id": "valueOrDefault",
+        "path": "display.ts",
+        "start": 13,
+        "end": 13,
+        "type": "boundary",
+        "severity": "medium"
+      },
+      {
+        "id": "mean",
+        "path": "series.ts",
+        "start": 3,
+        "end": 3,
+        "type": "calculation",
+        "severity": "high"
+      },
+      {
+        "id": "minimum",
+        "path": "series.ts",
+        "start": 8,
+        "end": 8,
+        "type": "calculation",
+        "severity": "high"
+      },
+      {
+        "id": "chronological",
+        "path": "series.ts",
+        "start": 13,
+        "end": 13,
+        "type": "ordering",
+        "severity": "medium"
+      },
+      {
+        "id": "hoursToSeconds",
+        "path": "units.ts",
+        "start": 3,
+        "end": 3,
+        "type": "unit",
+        "severity": "high"
+      },
+      {
+        "id": "gramsToKg",
+        "path": "units.ts",
+        "start": 8,
+        "end": 8,
+        "type": "unit",
+        "severity": "high"
+      },
+      {
+        "id": "isWithin",
+        "path": "units.ts",
+        "start": 13,
+        "end": 13,
+        "type": "boundary",
+        "severity": "medium"
+      }
+    ]
+  }
+]

@@ -12,7 +12,8 @@
     "start": "node dist/server/index.js",
     "format": "prettier --write server shared web vite.config.ts",
     "smoke": "node scripts/smoke.mjs",
-    "test:dist": "node --test scripts/dist.test.mjs"
+    "test:dist": "node --test scripts/dist.test.mjs",
+    "eval": "tsx scripts/eval.mjs"
   },
   "type": "module",
   "dependencies": {

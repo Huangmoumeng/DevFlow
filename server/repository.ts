@@ -1,4 +1,5 @@
 import type { Step } from "../shared/flow.ts";
+import type { ModelMetrics } from "../shared/metrics.ts";
 import { createHash } from "node:crypto";
 import { z } from "zod";
 import {
@@ -75,16 +76,28 @@ export function reviewOutput(
   };
 }
 
-export function parseReview(files: Repository, text: string, nodeId: string) {
+export function parseReview(
+  files: Repository,
+  text: string,
+  nodeId: string,
+  metrics?: ModelMetrics,
+) {
   let raw: unknown;
   try {
     raw = JSON.parse(
       text.trim().replace(/^```(?:json)?\s*([\s\S]*?)\s*```$/i, "$1"),
     );
   } catch {
+    if (metrics) metrics.jsonCompliant = false;
     throw new ExecutionFailure("invalid_citation", nodeId);
   }
-  return reviewOutput(files, raw, nodeId);
+  if (metrics) {
+    metrics.jsonCompliant = response.safeParse(raw).success;
+    if (metrics.jsonCompliant) metrics.citationsValid = false;
+  }
+  const result = reviewOutput(files, raw, nodeId);
+  if (metrics) metrics.citationsValid = true;
+  return result;
 }
 
 // Local demo: report verifiable markers, never claim to have executed the source.

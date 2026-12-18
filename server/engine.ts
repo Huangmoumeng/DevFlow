@@ -10,6 +10,8 @@ import { Annotation, END, START, StateGraph } from "@langchain/langgraph";
 import { classifyFailure, ExecutionFailure } from "./failures.ts";
 import { ChatOpenAI } from "@langchain/openai";
 import { setTimeout as delay } from "node:timers/promises";
+import { z } from "zod";
+import type { ModelMetrics, NodeMetric } from "../shared/metrics.ts";
 import {
   validateGraph,
   type Flow,
@@ -18,6 +20,12 @@ import {
 } from "../shared/flow.ts";
 
 type Results = Record<string, string>;
+const providerUsage = z.object({
+  usage: z.object({
+    prompt_tokens: z.number().int().nonnegative(),
+    completion_tokens: z.number().int().nonnegative(),
+  }),
+});
 const state = Annotation.Root({
   results: Annotation<Results>({
     reducer: (a, b) => ({ ...a, ...b }),
@@ -29,6 +37,7 @@ export type Agent = (
   task: string,
   upstream: Results,
   signal: AbortSignal,
+  metrics?: ModelMetrics,
 ) => Promise<string | ReviewOutput>;
 
 export const demo: Agent = async (step, task, upstream, signal) => {
@@ -63,15 +72,52 @@ export function modelAgent(
   const timeout = Number(env.OPENAI_TIMEOUT_MS || 60000);
   if (!Number.isInteger(timeout) || timeout < 1 || timeout > 180000)
     throw new ExecutionFailure("invalid_timeout");
-  const model = new ChatOpenAI({
-    apiKey: env.OPENAI_API_KEY,
-    model: env.OPENAI_MODEL || "gpt-4.1-mini",
-    configuration: { baseURL: env.OPENAI_BASE_URL || undefined },
-    maxRetries: 1,
-    timeout,
-    maxTokens: 1600,
-  });
-  return async (step, task, upstream, signal) => {
+  return async (step, task, upstream, signal, metrics) => {
+    const configuredTemperature = env.OPENAI_TEMPERATURE?.trim();
+    const model = new ChatOpenAI({
+      apiKey: env.OPENAI_API_KEY,
+      model: env.OPENAI_MODEL || "gpt-4.1-mini",
+      temperature: configuredTemperature
+        ? Number(configuredTemperature)
+        : undefined,
+      configuration: {
+        baseURL: env.OPENAI_BASE_URL || undefined,
+        fetch: async (input, init) => {
+          if (metrics) metrics.requests++;
+          const response = await fetch(input, init);
+          if (metrics && response.ok) {
+            // LangChain normalizes missing usage to zero.
+            const json: unknown = await response
+              .clone()
+              .json()
+              .catch(() => null);
+            const result = providerUsage.safeParse(json);
+            if (result.success) {
+              const { prompt_tokens: input, completion_tokens: output } =
+                result.data.usage;
+              metrics.usage = { input, output };
+              const inputRate = Number(
+                env.OPENAI_INPUT_USD_PER_MTOK?.trim() || NaN,
+              );
+              const outputRate = Number(
+                env.OPENAI_OUTPUT_USD_PER_MTOK?.trim() || NaN,
+              );
+              const estimate = (input * inputRate + output * outputRate) / 1e6;
+              if (
+                inputRate >= 0 &&
+                outputRate >= 0 &&
+                Number.isFinite(estimate)
+              )
+                metrics.estimatedUsd = estimate;
+            }
+          }
+          return response;
+        },
+      },
+      maxRetries: 1,
+      timeout,
+      maxTokens: 1600,
+    });
     const requestSignal = AbortSignal.any([
       signal,
       AbortSignal.timeout(timeout),
@@ -103,7 +149,7 @@ export function modelAgent(
       if (typeof reply?.text !== "string" || !reply.text.trim())
         throw new ExecutionFailure("empty_response", step.id);
       return repository
-        ? parseReview(repository, reply.text, step.id)
+        ? parseReview(repository, reply.text, step.id, metrics)
         : reply.text;
     } catch (error) {
       throw classifyFailure(error, requestSignal, step.id);
@@ -116,6 +162,7 @@ export async function execute(
   agent: Agent,
   emit: (event: RunEvent) => void,
   signal: AbortSignal,
+  onMetric?: (metric: NodeMetric) => void,
 ) {
   const parents = validateGraph(flow);
   const graph = new StateGraph(state);
@@ -129,10 +176,30 @@ export async function execute(
         const inputs = Object.fromEntries(
           parents.get(step.id)!.map((id) => [id, results[id]]),
         );
-        const output = await agent(step, flow.task, inputs, signal);
-        signal.throwIfAborted();
+        const began = performance.now();
+        const measured: ModelMetrics = { requests: 0 };
+        let output: string | ReviewOutput;
+        try {
+          output = await agent(step, flow.task, inputs, signal, measured);
+          signal.throwIfAborted();
+        } catch (error) {
+          onMetric?.({
+            ...measured,
+            nodeId: step.id,
+            durationMs: performance.now() - began,
+            outcome: "error",
+          });
+          throw error;
+        }
         const result = typeof output === "string" ? { text: output } : output;
-        emit({ type: "done", id: step.id, ...result });
+        const event = { type: "done", id: step.id, ...result } as const;
+        onMetric?.({
+          ...measured,
+          nodeId: step.id,
+          durationMs: performance.now() - began,
+          outcome: "done",
+        });
+        emit(event);
         return { results: { [step.id]: result.text } };
       },
     ]),

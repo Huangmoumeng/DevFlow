@@ -5,6 +5,7 @@ import { openStore } from "./store.ts";
 import { join, resolve } from "node:path";
 import { root } from "./config.ts";
 import { classifyFailure } from "./failures.ts";
+import { summarizeMetrics, type NodeMetric } from "../shared/metrics.ts";
 
 import {
   flowSchema,
@@ -91,6 +92,9 @@ export function createApp(env: NodeJS.ProcessEnv = process.env) {
       ? indexSources(review.data.files)
       : undefined;
     busy = true;
+    const began = performance.now();
+    const metrics: NodeMetric[] = [];
+    let collecting = true;
     const controller = new AbortController();
     const run: Run = {
       id: crypto.randomUUID(),
@@ -123,6 +127,9 @@ export function createApp(env: NodeJS.ProcessEnv = process.env) {
         mode === "model" ? modelAgent(env, repository) : demoAgent(repository),
         emit,
         controller.signal,
+        (metric) => {
+          if (collecting) metrics.push(metric);
+        },
       );
     } catch (error) {
       const failure = classifyFailure(error, controller.signal);
@@ -150,8 +157,10 @@ export function createApp(env: NodeJS.ProcessEnv = process.env) {
       );
       emit({ type: "error", code: failure.code, nodeId, text: executionError });
     } finally {
+      collecting = false;
       clearTimeout(timer);
     }
+    run.metrics = summarizeMetrics(metrics, performance.now() - began);
 
     let terminal: RunTerminal;
     try {

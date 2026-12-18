@@ -1,0 +1,57 @@
+import { z } from "zod";
+
+const duration = z.number().nonnegative();
+const count = z.number().int().nonnegative();
+export const nodeMetricSchema = z.object({
+  nodeId: z.string(),
+  durationMs: duration,
+  requests: count,
+  usage: z.object({ input: count, output: count }).optional(),
+  estimatedUsd: duration.optional(),
+  jsonCompliant: z.boolean().optional(),
+  citationsValid: z.boolean().optional(),
+  outcome: z.enum(["done", "error"]),
+});
+export type NodeMetric = z.infer<typeof nodeMetricSchema>;
+export type ModelMetrics = Omit<
+  NodeMetric,
+  "nodeId" | "durationMs" | "outcome"
+>;
+export const runMetricsSchema = z.object({
+  durationMs: duration,
+  nodes: z.array(nodeMetricSchema),
+  inputTokens: count,
+  outputTokens: count,
+  measuredResponses: count,
+  requests: count,
+  retries: count,
+  estimatedUsd: duration.optional(),
+});
+export type RunMetrics = z.infer<typeof runMetricsSchema>;
+
+export function summarizeMetrics(
+  nodes: NodeMetric[],
+  durationMs: number,
+): RunMetrics {
+  const priced = nodes.flatMap((node) =>
+    node.estimatedUsd === undefined ? [] : [node.estimatedUsd],
+  );
+  return {
+    nodes,
+    durationMs,
+    inputTokens: nodes.reduce((sum, node) => sum + (node.usage?.input ?? 0), 0),
+    outputTokens: nodes.reduce(
+      (sum, node) => sum + (node.usage?.output ?? 0),
+      0,
+    ),
+    measuredResponses: nodes.filter((node) => node.usage).length,
+    requests: nodes.reduce((sum, node) => sum + node.requests, 0),
+    retries: nodes.reduce(
+      (sum, node) => sum + Math.max(0, node.requests - 1),
+      0,
+    ),
+    estimatedUsd: priced.length
+      ? priced.reduce((sum, value) => sum + value, 0)
+      : undefined,
+  };
+}
