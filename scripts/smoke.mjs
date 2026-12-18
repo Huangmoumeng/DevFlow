@@ -1,6 +1,7 @@
 import { chromium } from "playwright-core";
 import { spawn } from "node:child_process";
 import { mkdtemp, rm } from "node:fs/promises";
+import { DatabaseSync } from "node:sqlite";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import assert from "node:assert/strict";
@@ -53,8 +54,30 @@ try {
   await page.getByText("历史", { exact: true }).click();
   await page.locator("article summary").first().click();
   assert.equal(await page.locator("article pre").count(), 4);
+  await page.getByText("关闭", { exact: true }).click();
+
+  // Fail only the second run's history insert in the disposable database.
+  const db = new DatabaseSync(join(dir, "devflow.sqlite"));
+  try {
+    db.exec(`CREATE TRIGGER reject_run BEFORE INSERT ON docs WHEN NEW.id != 'draft'
+      BEGIN SELECT RAISE(ABORT, 'simulated write failure'); END;`);
+  } finally {
+    db.close();
+  }
+  await page.getByText("运行工作流", { exact: true }).click();
+  await page.getByText("运行记录保存失败", { exact: false }).waitFor();
+  assert.equal(
+    await page.getByText("结果已存入历史", { exact: false }).count(),
+    0,
+  );
+  assert.equal(await page.locator("aside pre").count(), 4);
+  await page.getByText("历史", { exact: true }).click();
+  await page.getByText("最近 10 次运行").waitFor();
+  assert.equal(await page.locator("article > details").count(), 1);
   assert.deepEqual(errors, []);
-  console.log("PASS · edit, persistence, graph execution, history");
+  console.log(
+    "PASS · edit, persistence, graph execution, history, failed save",
+  );
 } finally {
   await browser?.close();
   if (server.exitCode === null) {

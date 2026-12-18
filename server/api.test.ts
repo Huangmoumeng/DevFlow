@@ -7,10 +7,16 @@ import {
   type RequestListener,
   type ServerResponse,
 } from "node:http";
+import { DatabaseSync } from "node:sqlite";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test, type TestContext } from "node:test";
-import { example, type Run, type RunEvent } from "../shared/flow.ts";
+import {
+  example,
+  type Run,
+  type RunEvent,
+  type RunTerminal,
+} from "../shared/flow.ts";
 import { createApp } from "./app.ts";
 
 const flow = { task: "API test", steps: [example.steps[0]], links: [] };
@@ -76,6 +82,7 @@ async function setup(t: TestContext, model?: RequestListener) {
     get url() {
       return api.url;
     },
+    database: join(dir, "devflow.sqlite"),
     request,
     draft: () => read("flow"),
     history: (): Promise<Run[]> => read("runs"),
@@ -87,7 +94,7 @@ async function setup(t: TestContext, model?: RequestListener) {
   };
 }
 
-async function events(response: Response): Promise<RunEvent[]> {
+async function readRun(response: Response) {
   assert.equal(response.status, 200);
   assert.match(
     response.headers.get("content-type") ?? "",
@@ -95,10 +102,26 @@ async function events(response: Response): Promise<RunEvent[]> {
   );
   const frames = (await response.text()).split("\n\n");
   assert.equal(frames.pop(), "", "missing SSE frame terminator");
-  return frames.map((frame) => {
+  const events = frames.map((frame) => {
     assert.ok(frame.startsWith("data: "));
     return JSON.parse(frame.slice(6));
   });
+  const terminal: RunTerminal = events.pop();
+  assert.ok(terminal.type === "saved" || terminal.type === "failed");
+  assert.match(terminal.runId, /^[a-f0-9-]{36}$/);
+  assert.ok(
+    events.every((event) =>
+      ["start", "done", "finish", "error"].includes(event.type),
+    ),
+  );
+  return { events: events as RunEvent[], terminal };
+}
+
+async function savedEvents(response: Response) {
+  const { events, terminal } = await readRun(response);
+  assert.equal(terminal.type, "saved");
+  assert.equal(events.at(-1)?.type, "finish");
+  return events;
 }
 
 function reply(res: ServerResponse, content = "local result") {
@@ -175,7 +198,10 @@ test("demo SSE follows dependencies and persists separately from the draft acros
     steps: example.steps.slice(0, 2),
     links: example.links.slice(0, 1),
   };
-  const stream = await events(await api.request("runs", "POST", snapshot));
+  const { events: stream, terminal } = await readRun(
+    await api.request("runs", "POST", snapshot),
+  );
+  assert.equal(terminal.type, "saved");
   assert.deepEqual(
     stream.map((e) => [e.type, e.id]),
     [
@@ -193,6 +219,7 @@ test("demo SSE follows dependencies and persists separately from the draft acros
   assert.equal(history.length, 1);
   assert.deepEqual(history[0].flow, snapshot);
   assert.equal(history[0].mode, "demo");
+  assert.equal(history[0].id, terminal.runId);
   assert.deepEqual(history[0].events, stream);
 });
 
@@ -216,13 +243,13 @@ test("409 while model is pending, then releases busy and keeps only accepted run
   assert.match((await conflict.json()).error, /运行/);
   assert.deepEqual(await api.history(), []);
   reply(pending, "first");
-  const initial = await events(first);
+  const initial = await savedEvents(first);
   assert.deepEqual(initial, [
     { type: "start", id: "n1" },
     { type: "done", id: "n1", text: "first" },
     { type: "finish" },
   ]);
-  const next = await events(await api.run());
+  const next = await savedEvents(await api.run());
   assert.equal(next[1].text, "local result");
   const history = await api.history();
   assert.deepEqual(
@@ -243,13 +270,17 @@ test("model failure emits error without finish, persists it and releases busy", 
       );
     } else reply(res);
   });
-  const failed = await events(await api.run());
+  const { events: failed, terminal } = await readRun(await api.run());
+  assert.equal(terminal.type, "failed");
+  assert.equal(terminal.stage, "execution");
+  assert.equal(terminal.runId, (await api.history())[0].id);
+  assert.equal(terminal.text, failed.at(-1)?.text);
   assert.deepEqual(failed, [
     { type: "start", id: "n1" },
     { type: "error", text: "执行失败，请检查模型配置、网络和额度" },
   ]);
   fail = false;
-  const success = await events(await api.run());
+  const success = await savedEvents(await api.run());
   assert.equal(success.at(-1)?.type, "finish");
   assert.deepEqual(
     (await api.history()).map((run) => run.events),
@@ -274,7 +305,7 @@ test("disconnect cancels a live stream and allows another run", async (t) => {
     { type: "start", id: "n1" },
     { type: "error", text: "运行已取消或超时" },
   ]);
-  assert.equal((await events(await api.run())).at(-1)?.type, "finish");
+  assert.equal((await savedEvents(await api.run())).at(-1)?.type, "finish");
 });
 
 test("history returns the newest ten snapshots in reverse insertion order", async (t) => {
@@ -284,7 +315,7 @@ test("history returns the newest ten snapshots in reverse insertion order", asyn
   });
   const tasks = Array.from({ length: 11 }, (_, i) => "snapshot " + i);
   for (const task of tasks) {
-    const stream = await events(
+    const stream = await savedEvents(
       await api.request("runs", "POST", { ...flow, task }),
     );
     assert.equal(stream.at(-1)?.type, "finish");
@@ -293,4 +324,43 @@ test("history returns the newest ten snapshots in reverse insertion order", asyn
     (await api.history()).map((run) => run.flow.task),
     tasks.slice(1).reverse(),
   );
+});
+
+test("SQLite write failure sends failed, logs safe metadata and releases busy", async (t) => {
+  const api = await setup(t, (req, res) => {
+    req.resume();
+    reply(res, "sensitive model output");
+  });
+  const logs: string[] = [];
+  t.mock.method(console, "error", (line: string) => logs.push(line));
+  const db = new DatabaseSync(api.database);
+  try {
+    db.exec(`CREATE TRIGGER reject_run BEFORE INSERT ON docs WHEN NEW.id != 'draft'
+      BEGIN SELECT RAISE(ABORT, 'private database detail'); END;`);
+    const { events, terminal } = await readRun(await api.run());
+    assert.deepEqual(
+      events.map((e) => e.type),
+      ["start", "done", "finish"],
+    );
+    assert.equal(terminal.type, "failed");
+    assert.equal(terminal.stage, "persistence");
+    assert.match(terminal.text, /保存失败/);
+    assert.doesNotMatch(terminal.text, /private database detail/);
+    assert.deepEqual(await api.history(), []);
+    assert.equal(logs.length, 1);
+    const log = JSON.parse(logs[0]);
+    assert.equal(log.event, "run.save_failed");
+    assert.equal(log.runId, terminal.runId);
+    assert.equal(log.code, "ERR_SQLITE_ERROR");
+    assert.equal(typeof log.sqliteCode, "number");
+    assert.doesNotMatch(
+      logs[0],
+      /API test|sensitive model output|private database detail|local-only/,
+    );
+    db.exec("DROP TRIGGER reject_run");
+  } finally {
+    db.close();
+  }
+  await savedEvents(await api.run());
+  assert.equal((await api.history()).length, 1);
 });

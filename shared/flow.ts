@@ -24,6 +24,17 @@ export type RunEvent = {
   id?: string;
   text?: string;
 };
+// Final acknowledgements travel over SSE only. History stores execution events.
+export type RunTerminal =
+  | { type: "saved"; runId: string }
+  | {
+      type: "failed";
+      runId: string;
+      stage: "execution" | "persistence";
+      text: string;
+    };
+export type RunStreamEvent = RunEvent | RunTerminal;
+
 export type Run = {
   id: string;
   created: number;

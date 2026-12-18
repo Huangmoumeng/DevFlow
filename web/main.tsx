@@ -184,7 +184,10 @@ function Studio() {
     setTab("result");
     setEvents([]);
     try {
-      await runFlow(flow, (e) => setEvents((prev) => [...prev, e]));
+      await runFlow(flow, (e) => {
+        setEvents((prev) => [...prev, e]);
+        if (e.type === "finish") say("执行已完成 · 正在保存运行记录");
+      });
       say("运行完成 · 结果已存入历史");
     } finally {
       setBusy(false);

@@ -7,6 +7,8 @@ import {
   validateGraph,
   type Run,
   type RunEvent,
+  type RunStreamEvent,
+  type RunTerminal,
 } from "../shared/flow.ts";
 import { demo, execute, modelAgent } from "./engine.ts";
 
@@ -90,10 +92,14 @@ export function createApp(env: NodeJS.ProcessEnv = process.env) {
       "X-Accel-Buffering": "no",
     });
     res.flushHeaders();
-    function emit(event: RunEvent) {
-      run.events.push(event);
+    function send(event: RunStreamEvent) {
       if (!res.destroyed) res.write("data: " + JSON.stringify(event) + "\n\n");
     }
+    function emit(event: RunEvent) {
+      run.events.push(event);
+      send(event);
+    }
+    let executionError: string | undefined;
     try {
       await execute(
         run.flow,
@@ -102,17 +108,50 @@ export function createApp(env: NodeJS.ProcessEnv = process.env) {
         controller.signal,
       );
     } catch {
-      const text = controller.signal.aborted
+      executionError = controller.signal.aborted
         ? "运行已取消或超时"
         : "执行失败，请检查模型配置、网络和额度";
       controller.abort();
-      emit({ type: "error", text });
+      emit({ type: "error", text: executionError });
     } finally {
       clearTimeout(timer);
-      busy = false;
-      save.run(run.id, JSON.stringify(run));
-      res.end();
     }
+
+    let terminal: RunTerminal;
+    try {
+      save.run(run.id, JSON.stringify(run));
+      terminal = executionError
+        ? {
+            type: "failed",
+            runId: run.id,
+            stage: "execution",
+            text: executionError,
+          }
+        : { type: "saved", runId: run.id };
+    } catch (error) {
+      const sqlite = error as NodeJS.ErrnoException & { errcode?: number };
+      console.error(
+        JSON.stringify({
+          level: "error",
+          event: "run.save_failed",
+          runId: run.id,
+          code: sqlite.code ?? "UNKNOWN",
+          sqliteCode: sqlite.errcode,
+        }),
+      );
+      terminal = {
+        type: "failed",
+        runId: run.id,
+        stage: "persistence",
+        text: executionError
+          ? executionError + "；运行记录也未能保存"
+          : "执行已完成，但运行记录保存失败，请保留当前结果",
+      };
+    } finally {
+      busy = false;
+    }
+    send(terminal);
+    res.end();
   });
   app.use(express.static("dist"));
   return { app, mode, close: () => db.close() };
