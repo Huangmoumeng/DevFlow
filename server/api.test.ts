@@ -9,7 +9,7 @@ import {
 } from "node:http";
 import { DatabaseSync } from "node:sqlite";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { dirname, join } from "node:path";
 import { test, type TestContext } from "node:test";
 import {
   example,
@@ -248,6 +248,10 @@ async function pendingModel(t: TestContext) {
 }
 test("409 while model is pending, then releases busy and keeps only accepted runs in history", async (t) => {
   const { api, first, pending } = await pendingModel(t);
+  assert.throws(
+    () => createApp({ DEVFLOW_DATA_DIR: dirname(api.database) }),
+    /locked/,
+  );
   const conflict = await api.run();
   assert.equal(conflict.status, 409);
   assert.match((await conflict.json()).error, /运行/);
@@ -324,6 +328,11 @@ test("disconnect cancels a live stream and allows another run", async (t) => {
     { type: "error", code: "cancelled", nodeId: "n1", text: "运行已取消" },
   ]);
   checkFailureLog(logs, (await api.history())[0].id, "cancelled");
+  const [cancelled] = await api.history();
+  await savedEvents(
+    await api.request("runs/" + cancelled.id + "/resume", "POST", {}),
+  );
+  assert.equal((await api.history())[0].checkpoint?.attempt, 2);
   assert.equal((await savedEvents(await api.run())).at(-1)?.type, "finish");
 });
 
@@ -400,11 +409,18 @@ test("SQLite write failure sends failed, logs safe metadata and releases busy", 
       /API test|sensitive model output|private database detail|local-only/,
     );
     db.exec("DROP TRIGGER reject_run");
+    await api.restart();
+    const [interrupted] = await api.history();
+    assert.equal(interrupted.events.at(-1)?.code, "interrupted");
+    const resumed = await savedEvents(
+      await api.request("runs/" + interrupted.id + "/resume", "POST", {}),
+    );
+    assert.deepEqual(resumed, [{ type: "finish" }]);
   } finally {
     db.close();
   }
   await savedEvents(await api.run());
-  assert.equal((await api.history()).length, 1);
+  assert.equal((await api.history()).length, 2);
 });
 
 function captureFailures(t: TestContext) {
@@ -593,6 +609,239 @@ const source = {
   path: "src/example.ts",
   text: "// private source marker\r\n// TODO: verify input\r\nreturn 2;",
 };
+
+const serial = {
+  ...example,
+  steps: example.steps.slice(0, 3),
+  links: [
+    { source: "n1", target: "n2" },
+    { source: "n2", target: "n3" },
+  ],
+};
+
+test("manual resume retries only n3 across restarts, keeps one log and rejects stale attempts", async (t) => {
+  captureFailures(t);
+  const inputs: { task: string; upstream: Record<string, string> }[] = [];
+  const api = await setup(t, async (req, res) => {
+    let body = "";
+    for await (const chunk of req) body += chunk;
+    inputs.push(JSON.parse(JSON.parse(body).messages.at(-1).content));
+    reply(res, [3, 4].includes(inputs.length) ? "" : "answer " + inputs.length);
+  });
+  const first = await readRun(await api.request("runs", "POST", serial));
+  assert.equal(first.terminal.type, "failed");
+  assert.equal(first.events.at(-1)?.nodeId, "n3");
+  const id = first.terminal.runId;
+  const resume = (body: unknown) =>
+    api.request("runs/" + id + "/resume", "POST", body);
+  await api.request("flow", "PUT", flow);
+  await api.restart();
+  await assertApiError(await api.request("runs/draft/resume", "POST", {}), 400);
+  await assertApiError(
+    await api.request("runs/" + crypto.randomUUID() + "/resume", "POST", {}),
+    404,
+  );
+  await assertApiError(await resume({ flow }), 400);
+  await assertApiError(
+    await resume({ review: { files: [source], allowModel: true } }),
+    409,
+  );
+  const second = await readRun(await resume({ attempt: 1 }));
+  assert.equal(second.terminal.type, "failed");
+  await assertApiError(await resume({ attempt: 1 }), 409);
+  const third = await readRun(await resume({ attempt: 2 }));
+  assert.deepEqual(third.terminal, { type: "saved", runId: id });
+  assert.deepEqual(
+    third.events.map((e) => e.id),
+    ["n3", "n3", undefined],
+  );
+  await assertApiError(await resume({}), 409);
+  assert.deepEqual(
+    inputs.map((input) => input.upstream),
+    [{}, { n1: "answer 1" }, ...Array(3).fill({ n2: "answer 2" })],
+  );
+  assert.ok(inputs.every((input) => input.task === serial.task));
+  const history = await api.history();
+  assert.equal(history.length, 1);
+  assert.deepEqual(history[0].events, [
+    ...first.events,
+    ...second.events,
+    ...third.events,
+  ]);
+  assert.equal(history[0].metrics?.requests, 5);
+  assert.equal(history[0].checkpoint?.attempt, 3);
+  assert.deepEqual((await api.draft()).flow, flow);
+});
+
+test("legacy failures and different execution modes cannot be resumed", async (t) => {
+  const api = await setup(t);
+  const db = new DatabaseSync(api.database);
+  try {
+    const put = db.prepare("INSERT INTO docs VALUES (?,?)");
+    for (const record of [
+      { mode: "demo" },
+      { mode: "model", checkpoint: { attempt: 1 } },
+    ]) {
+      const id = crypto.randomUUID();
+      put.run(
+        id,
+        JSON.stringify({
+          id,
+          created: Date.now(),
+          flow,
+          events: [{ type: "error", text: "failed" }],
+          ...record,
+        }),
+      );
+      await assertApiError(
+        await api.request("runs/" + id + "/resume", "POST", {}),
+        409,
+      );
+    }
+    assert.equal((await api.history()).length, 2);
+  } finally {
+    db.close();
+  }
+});
+
+test("parallel success commits before sibling failure and is reused at the join", async (t) => {
+  captureFailures(t);
+  const calls: Record<string, number> = {};
+  let fail: ServerResponse | undefined;
+  let retry: ServerResponse | undefined;
+  let joined: unknown;
+  const api = await setup(t, async (req, res) => {
+    let body = "";
+    for await (const chunk of req) body += chunk;
+    const messages = JSON.parse(body).messages;
+    const id = example.steps.find((s) =>
+      messages[0].content.includes(s.prompt),
+    )!.id;
+    calls[id] = (calls[id] ?? 0) + 1;
+    if (id === "n3") {
+      if (calls[id] === 1) fail = res;
+      else retry = res;
+      return;
+    }
+    if (id === "n4") joined = JSON.parse(messages.at(-1).content).upstream;
+    reply(res, "result " + id);
+  });
+  const first = await api.request("runs", "POST", example);
+  const db = new DatabaseSync(api.database);
+  try {
+    const query = db.prepare("SELECT seq, body FROM checkpoints");
+    await t.waitFor(
+      () => {
+        assert.ok(fail);
+        const row = query.get()!;
+        const snapshot: Run = JSON.parse(String(row.body)).data;
+        assert.equal(row.seq, snapshot.events.length);
+        assert.ok(
+          snapshot.events.some((e) => e.type === "done" && e.id === "n2"),
+        );
+      },
+      { timeout: 5000 },
+    );
+    reply(fail!, "");
+    const { terminal } = await readRun(first);
+    assert.equal(terminal.type, "failed");
+    assert.equal(query.get(), undefined);
+    const resume = () =>
+      api.request("runs/" + terminal.runId + "/resume", "POST", {});
+    const next = await resume();
+    await t.waitFor(() => assert.ok(retry), { timeout: 5000 });
+    await assertApiError(await resume(), 409);
+    await assertApiError(await api.run(), 409);
+    reply(retry!, "recovered");
+    const events = await savedEvents(next);
+    assert.deepEqual(
+      events.filter((e) => e.type === "start").map((e) => e.id),
+      ["n3", "n4"],
+    );
+    assert.deepEqual(calls, { n1: 1, n2: 1, n3: 2, n4: 1 });
+    assert.deepEqual(joined, { n2: "result n2", n3: "recovered" });
+    assert.equal(query.get(), undefined);
+  } finally {
+    db.close();
+  }
+});
+
+test("review resume requires matching input and renewed consent and preserves committed citations", async (t) => {
+  captureFailures(t);
+  let calls = 0;
+  const api = await setup(t, (req, res) => {
+    req.resume();
+    reply(
+      res,
+      ++calls === 2
+        ? "bad"
+        : JSON.stringify({
+            findings: [{ file: 1, start: 2, end: 2, note: "note" }],
+          }),
+    );
+  });
+  const review = { files: [source], allowModel: true };
+  const first = await readRun(
+    await api.request("runs", "POST", { ...serial, review }),
+  );
+  assert.equal(first.terminal.type, "failed");
+  const send = (input: unknown) =>
+    api.request("runs/" + first.terminal.runId + "/resume", "POST", input);
+  await api.restart();
+  await assertApiError(await send({}), 409);
+  await assertApiError(
+    await send({ review: { ...review, allowModel: false } }),
+    403,
+  );
+  for (const different of [
+    { ...source, text: "changed" },
+    { ...source, path: "other.ts" },
+  ]) {
+    await assertApiError(
+      await send({ review: { ...review, files: [different] } }),
+      409,
+    );
+  }
+  assert.equal(calls, 2);
+  await savedEvents(await send({ review }));
+  assert.equal(calls, 4);
+  const [record] = await api.history();
+  assert.deepEqual(record.events[1].citations, first.events[1].citations);
+  assert.ok(record.events[1].citations?.length);
+  assert.doesNotMatch(JSON.stringify(record), /private source marker/);
+});
+
+test("a rejected checkpoint cannot publish done or unlock a child", async (t) => {
+  captureFailures(t);
+  let calls = 0;
+  const api = await setup(t, (req, res) => {
+    req.resume();
+    reply(res, "output " + ++calls);
+  });
+  const db = new DatabaseSync(api.database);
+  try {
+    db.exec(`CREATE TRIGGER fail_checkpoint BEFORE UPDATE ON checkpoints WHEN NEW.seq=2
+    BEGIN SELECT RAISE(ABORT,'private'); END;`);
+    const { events, terminal } = await readRun(
+      await api.request("runs", "POST", serial),
+    );
+    assert.equal(terminal.type, "failed");
+    assert.deepEqual(
+      events.map((e) => e.type),
+      ["start", "error"],
+    );
+    assert.equal(events.at(-1)?.code, "checkpoint_failed");
+    assert.equal(calls, 1);
+    db.exec("DROP TRIGGER fail_checkpoint");
+    const resumed = await savedEvents(
+      await api.request("runs/" + terminal.runId + "/resume", "POST", {}),
+    );
+    assert.equal(resumed[0].id, "n1");
+    assert.equal(calls, 4);
+  } finally {
+    db.close();
+  }
+});
 
 test("read-only demo verifies line numbers and keeps source out of stored documents", async (t) => {
   const api = await setup(t);

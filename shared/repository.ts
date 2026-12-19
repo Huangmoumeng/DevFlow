@@ -68,6 +68,16 @@ export const reviewSchema = z
   .strict();
 export type Review = z.infer<typeof reviewSchema>;
 
+export const manifestSchema = z
+  .array(
+    z.object({
+      path: pathSchema,
+      digest: z.string().regex(/^[a-f0-9]{64}$/),
+    }),
+  )
+  .min(1)
+  .max(maxFiles);
+
 export const citationSchema = z
   .object({
     path: pathSchema,

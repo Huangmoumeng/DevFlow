@@ -163,6 +163,7 @@ export async function execute(
   emit: (event: RunEvent) => void,
   signal: AbortSignal,
   onMetric?: (metric: NodeMetric) => void,
+  completed: ReadonlyMap<string, string> = new Map(),
 ) {
   const parents = validateGraph(flow);
   const graph = new StateGraph(state);
@@ -172,6 +173,9 @@ export async function execute(
       step.id,
       async ({ results }: typeof state.State) => {
         signal.throwIfAborted();
+        // Preserve LangGraph's fan-in barriers without calling a committed node again.
+        const cached = completed.get(step.id);
+        if (cached !== undefined) return { results: { [step.id]: cached } };
         emit({ type: "start", id: step.id });
         const inputs = Object.fromEntries(
           parents.get(step.id)!.map((id) => [id, results[id]]),

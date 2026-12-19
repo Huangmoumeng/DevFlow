@@ -168,7 +168,24 @@ try {
   assert.equal(await page.locator(".card.skipped").count(), 3);
   assert.equal(await page.locator("aside").getByText("未执行").count(), 3);
   await page.unroute("**/api/runs");
+  // Reload after the first durable result. Continue without overwriting an edit.
+  await page.getByText("运行工作流", { exact: true }).click();
+  await page.locator(".card.done").first().waitFor();
+  await page.reload();
+  await page.getByText("演示模式").waitFor();
+  await page.getByLabel("工作流需求").fill("保留未保存的修改");
+  await page.getByText("历史", { exact: true }).click();
+  await page.locator("article > details > summary").first().click();
+  await page.getByText(/复用 1 \/ 4 个节点/).waitFor();
+  await page.getByRole("button", { name: "从检查点继续" }).click();
+  await page.getByText("续跑完成 · 已更新原记录").waitFor();
+  assert.equal(await page.locator("aside pre").count(), 4);
+  assert.equal(await page.locator(".card.done").count(), 0);
   await page.getByText("配置", { exact: true }).click();
+  assert.equal(
+    await page.getByLabel("工作流需求").inputValue(),
+    "保留未保存的修改",
+  );
   const repo = join(dir, "sample");
   await mkdir(join(repo, "src"), { recursive: true });
   const file = join(repo, "src", "example.ts");
@@ -252,7 +269,7 @@ try {
   assert.equal(requests, 1);
   assert.deepEqual(errors, []);
   console.log(
-    "PASS · connections, edit, persistence, execution, pagination, failed save, interrupted nodes, read-only review, source verification, model consent",
+    "PASS · connections, edit, persistence, execution, pagination, failed save, interrupted nodes, manual resume, read-only review, source verification, model consent",
   );
 } finally {
   await browser?.close();

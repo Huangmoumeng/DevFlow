@@ -20,7 +20,7 @@ async function json<T>(res: Response, schema: z.ZodType<T>) {
 async function request(
   path: string,
   method = "GET",
-  body?: Flow & { review?: Review },
+  body?: (Flow | { attempt: number }) & { review?: Review },
 ) {
   const res = await fetch("/api/" + path, {
     method,
@@ -55,6 +55,23 @@ export async function runFlow(
   review?: Review,
 ) {
   const res = await request("runs", "POST", { ...flow, review });
+  return readStream(res, emit);
+}
+
+export async function resumeFlow(
+  runId: string,
+  attempt: number,
+  emit: (event: RunEvent) => void,
+  review?: Review,
+) {
+  const res = await request("runs/" + runId + "/resume", "POST", {
+    attempt,
+    review,
+  });
+  return readStream(res, emit);
+}
+
+async function readStream(res: Response, emit: (event: RunEvent) => void) {
   const reader = res.body!.pipeThrough(new TextDecoderStream()).getReader();
   let buffer = "";
   let outcome: "finish" | "error" | undefined;

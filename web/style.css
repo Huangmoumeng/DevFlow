@@ -484,3 +484,17 @@ pre {
 .repository p {
   margin-bottom: 0;
 }
+.resume-context {
+  margin: 12px 0;
+  padding: 12px 14px;
+  border-radius: 10px;
+  background: #f5f6ff;
+  line-height: 1.7;
+  overflow-wrap: anywhere;
+}
+.resume-context p {
+  margin: 0 0 8px;
+}
+summary .pill {
+  margin-left: 8px;
+}

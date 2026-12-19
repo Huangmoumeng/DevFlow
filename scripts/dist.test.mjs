@@ -7,6 +7,71 @@ import { test } from "node:test";
 
 const root = resolve(import.meta.dirname, "..");
 
+test("killing the service mid-run leaves committed nodes available for manual resume", async (t) => {
+  const dir = await mkdtemp(join(root, ".devflow-test-"));
+  let server;
+  async function stop() {
+    if (!server || server.exitCode !== null || server.signalCode !== null)
+      return;
+    const exit = once(server, "exit");
+    server.kill("SIGKILL");
+    await exit;
+  }
+  t.after(async () => {
+    await stop();
+    await rm(dir, { recursive: true, force: true });
+  });
+  async function start() {
+    server = spawn(process.execPath, [join(root, "dist/server/index.js")], {
+      cwd: dir,
+      env: {
+        ...process.env,
+        HOST: "127.0.0.1",
+        PORT: "0",
+        OPENAI_API_KEY: "",
+        DEVFLOW_DATA_DIR: dir,
+      },
+      stdio: ["ignore", "pipe", "inherit"],
+    });
+    const [line] = await once(server.stdout, "data", {
+      signal: AbortSignal.timeout(20000),
+    });
+    const url = String(line).match(/http:\/\/127\.0\.0\.1:\d+/)?.[0];
+    assert.ok(url);
+    return (path, body) =>
+      fetch(url + "/api/" + path, {
+        signal: AbortSignal.timeout(10000),
+        method: body ? "POST" : "GET",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify(body),
+      });
+  }
+  const request = await start();
+  const { flow } = await (await request("flow")).json();
+  const res = await request("runs", flow);
+  const reader = res.body.pipeThrough(new TextDecoderStream()).getReader();
+  let stream = "";
+  while (!stream.includes('"type":"start","id":"n2"')) {
+    const { value, done } = await reader.read();
+    assert.equal(done, false);
+    stream += value;
+  }
+  await stop();
+  await reader.cancel().catch(() => {});
+  const restarted = await start();
+  const [record] = await (await restarted("runs")).json();
+  assert.equal(record.events.at(-1).code, "interrupted");
+  assert.equal(record.events.find((e) => e.type === "done").id, "n1");
+  const response = await restarted("runs/" + record.id + "/resume", {});
+  const frames = await response.text();
+  assert.doesNotMatch(frames, /"id":"n1"/);
+  assert.match(frames, /"type":"start","id":"n2"/);
+  assert.ok(frames.includes('"type":"saved","runId":"' + record.id + '"'));
+  const history = await (await restarted("runs")).json();
+  assert.equal(history.length, 1);
+  assert.equal(history[0].events.filter((e) => e.type === "done").length, 4);
+});
+
 test("compiled service starts outside the project with only dist and installed dependencies", async (t) => {
   // A sibling of dist/ can resolve the same node_modules without copying source.
   const dir = await mkdtemp(join(root, ".devflow-test-"));

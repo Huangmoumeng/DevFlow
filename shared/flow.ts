@@ -1,4 +1,4 @@
-import { citationSchema } from "./repository.ts";
+import { citationSchema, manifestSchema, reviewSchema } from "./repository.ts";
 import { runMetricsSchema } from "./metrics.ts";
 import { z } from "zod";
 
@@ -63,26 +63,50 @@ export const validFlowSchema = flowSchema.refine((flow) => {
   }
 });
 export const draftSchema = z.object({ flow: validFlowSchema, mode });
-export const runSchema = z
+export const resumeSchema = z
+  .object({
+    attempt: z.number().int().positive().optional(),
+    review: reviewSchema.optional(),
+  })
+  .strict();
+
+export const progressSchema = z
   .object({
     id: z.uuid(),
     created: z.number().int().nonnegative(),
     flow: validFlowSchema,
     mode,
-    events: z.array(runEventSchema).min(1),
+    events: z.array(runEventSchema),
     metrics: runMetricsSchema.optional(),
+    checkpoint: z
+      .object({
+        attempt: z.number().int().positive(),
+        files: manifestSchema.optional(),
+      })
+      .optional(),
   })
   .refine((run) => {
-    const last = run.events.at(-1)?.type;
     const ids = new Set(run.flow.steps.map((step) => step.id));
-    return (
-      (last === "finish" || last === "error") &&
-      run.events.every(
-        (e) => (!e.id || ids.has(e.id)) && (!e.nodeId || ids.has(e.nodeId)),
-      )
+    return run.events.every(
+      (e) => (!e.id || ids.has(e.id)) && (!e.nodeId || ids.has(e.nodeId)),
     );
   });
+export const runSchema = progressSchema.refine((run) => {
+  const last = run.events.at(-1)?.type;
+  return last === "finish" || last === "error";
+});
 export type Run = z.infer<typeof runSchema>;
+export function canResume(run: Run) {
+  return !!run.checkpoint && run.events.at(-1)?.type === "error";
+}
+
+// Keep the full log for audit, but hide stale starts from earlier attempts.
+export function currentEvents(events: RunEvent[]) {
+  const previous = events.findLastIndex(
+    (e, i) => e.type === "error" && i < events.length - 1,
+  );
+  return events.filter((e, i) => i > previous || e.type === "done");
+}
 export const pageSize = 10;
 export const historySchema = z.array(runSchema).max(pageSize);
 export const cursorSchema = z.uuid();

@@ -42,14 +42,17 @@ import "@xyflow/react/dist/style.css";
 import "./style.css";
 import {
   connectionIssue,
+  canResume,
+  currentEvents,
   nodeStatus,
   example,
   validateGraph,
   type Flow,
   type Step,
   type RunEvent,
+  type Run,
 } from "../shared/flow";
-import { getDraft, getHistory, saveDraft, runFlow } from "./api";
+import { getDraft, getHistory, saveDraft, runFlow, resumeFlow } from "./api";
 
 const statusLabels = {
   waiting: "等待",
@@ -134,6 +137,7 @@ function Studio() {
   const [mode, setMode] = useState("loading");
   const [busy, setBusy] = useState(false);
   const [snapshot, setSnapshot] = useState(example);
+  const [resumed, setResumed] = useState<number | null>(null);
   const [events, setEvents] = useState<RunEvent[]>([]);
   const [notice, say] = useState("");
   const [history, setHistory] = useState<HistoryPage | null>(null);
@@ -150,6 +154,7 @@ function Studio() {
   const fit = () =>
     setTimeout(() => void fitView({ padding: 0.24, maxZoom: 1.1 }), 60);
   function load(f: Flow) {
+    setResumed(null);
     setSelection(emptySelection);
     setNodes(asNodes(f));
     setEdges(asEdges(f));
@@ -241,9 +246,19 @@ function Studio() {
       setPaging(false);
     }
   }
-  async function run() {
-    validateGraph(flow);
-    const files = selection.files.map(({ path, text }) => ({ path, text }));
+  async function run(prior?: Run) {
+    const target = prior?.flow ?? flow;
+    validateGraph(target);
+    const selected = prior
+      ? (prior.checkpoint?.files ?? []).map(({ path, digest }) => {
+          const file = selection.files.find(
+            (f) => f.path === path && f.digest === digest,
+          );
+          if (!file) throw Error("请先在配置中重新勾选原版本文件 " + path);
+          return file;
+        })
+      : selection.files;
+    const files = selected.map(({ path, text }) => ({ path, text }));
     const review = files.length
       ? { files, allowModel: mode === "model" }
       : undefined;
@@ -255,20 +270,22 @@ function Studio() {
       )
     )
       return;
-    setSnapshot(flow);
+    const reused = prior?.events.filter((e) => e.type === "done") ?? [];
+    setHistory(null);
+    setResumed(prior ? reused.length : null);
+    setSnapshot(target);
     setBusy(true);
     setTab("result");
-    setEvents([]);
+    setEvents(reused);
+    function emit(e: RunEvent) {
+      setEvents((prev) => [...prev, e]);
+      if (e.type === "finish") say("执行已完成 · 正在保存运行记录");
+    }
     try {
-      await runFlow(
-        flow,
-        (e) => {
-          setEvents((prev) => [...prev, e]);
-          if (e.type === "finish") say("执行已完成 · 正在保存运行记录");
-        },
-        review,
-      );
-      say("运行完成 · 结果已存入历史");
+      if (prior)
+        await resumeFlow(prior.id, prior.checkpoint!.attempt, emit, review);
+      else await runFlow(target, emit, review);
+      say(prior ? "续跑完成 · 已更新原记录" : "运行完成 · 结果已存入历史");
     } finally {
       setBusy(false);
     }
@@ -291,6 +308,8 @@ function Studio() {
       );
     });
   }
+  const matchesCanvas =
+    resumed === null || JSON.stringify(snapshot) === JSON.stringify(flow);
   return (
     <main>
       <header>
@@ -361,12 +380,15 @@ function Studio() {
                 ...n.data,
                 active: n.id === active,
                 status:
-                  busy || tab === "result"
+                  matchesCanvas && (busy || tab === "result")
                     ? nodeStatus(events, n.id, busy)
                     : undefined,
               },
             }))}
-            edges={edges.map((e) => ({ ...e, animated: busy }))}
+            edges={edges.map((e) => ({
+              ...e,
+              animated: busy && matchesCanvas,
+            }))}
             nodeTypes={nodeTypes}
             onNodesChange={onNodesChange}
             onEdgesChange={onEdgesChange}
@@ -499,8 +521,26 @@ function Studio() {
                   <p>在画布中选择一个节点进行配置。</p>
                 )}
               </>
-            ) : events.length ? (
-              results(snapshot, events, busy)
+            ) : events.length || busy ? (
+              <>
+                {resumed !== null && (
+                  <p className="resume-context">
+                    按历史快照续跑 · 复用 {resumed} 个节点
+                    <br />
+                    {snapshot.task}
+                    {!matchesCanvas && (
+                      <>
+                        <br />
+                        当前画布与快照不同，进度仅在此处显示。
+                      </>
+                    )}
+                  </p>
+                )}
+                {results(snapshot, events, busy)}
+                {!busy && events.at(-1)?.type === "error" && (
+                  <p>{events.at(-1)?.text}。可在「历史」中查看续跑选项。</p>
+                )}
+              </>
             ) : (
               <p>点击「运行工作流」查看各个节点的输出。</p>
             )}
@@ -531,12 +571,42 @@ function Studio() {
               <details key={r.id}>
                 <summary>
                   {r.flow.task}
+                  {canResume(r) && <span className="pill">可续跑</span>}
                   <small>
                     {new Date(r.created).toLocaleString()} · {r.mode}
                   </small>
                 </summary>
                 {r.events.at(-1)?.type === "error" && (
                   <p>{r.events.at(-1)?.text}</p>
+                )}
+                {canResume(r) && (
+                  <div className="resume-context">
+                    <p>
+                      按原工作流继续，复用{" "}
+                      {r.events.filter((e) => e.type === "done").length} /{" "}
+                      {r.flow.steps.length} 个节点。当前画布保持不变。
+                    </p>
+                    {r.checkpoint?.files && (
+                      <p>
+                        需勾选原版本文件 ·{" "}
+                        {r.checkpoint.files.map((f) => f.path).join("、")}
+                      </p>
+                    )}
+                    {mode !== r.mode ? (
+                      <p>请先恢复原运行模式。</p>
+                    ) : (
+                      <button
+                        className="primary"
+                        disabled={locked || paging}
+                        onClick={() => perform(() => run(r))}
+                      >
+                        <Play /> 从检查点继续
+                      </button>
+                    )}
+                  </div>
+                )}
+                {r.checkpoint && r.checkpoint.attempt > 1 && (
+                  <p>第 {r.checkpoint.attempt} 次执行 · 指标包含历次尝试</p>
                 )}
                 {r.metrics && (
                   <p>
@@ -548,7 +618,7 @@ function Studio() {
                       ` · 估算 USD ${r.metrics.estimatedUsd.toFixed(6)}`}
                   </p>
                 )}
-                {results(r.flow, r.events)}
+                {results(r.flow, currentEvents(r.events))}
               </details>
             ))}
             {(history.cursors.length > 0 || history.next) && (

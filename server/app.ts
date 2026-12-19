@@ -1,14 +1,16 @@
 import { reviewSchema } from "../shared/repository.ts";
-import { indexSources } from "./repository.ts";
-import express, { type ErrorRequestHandler } from "express";
+import { indexSources, type Repository } from "./repository.ts";
+import express, { type ErrorRequestHandler, type Response } from "express";
 import { openStore } from "./store.ts";
 import { join, resolve } from "node:path";
 import { root } from "./config.ts";
-import { classifyFailure } from "./failures.ts";
+import { classifyFailure, ExecutionFailure } from "./failures.ts";
 import { summarizeMetrics, type NodeMetric } from "../shared/metrics.ts";
 
 import {
   flowSchema,
+  resumeSchema,
+  canResume,
   cursorSchema,
   validateGraph,
   type Run,
@@ -91,18 +93,71 @@ export function createApp(env: NodeJS.ProcessEnv = process.env) {
     const repository = review.data
       ? indexSources(review.data.files)
       : undefined;
-    busy = true;
-    const began = performance.now();
-    const metrics: NodeMetric[] = [];
-    let collecting = true;
-    const controller = new AbortController();
     const run: Run = {
       id: crypto.randomUUID(),
       created: Date.now(),
       flow: parsed.data,
       mode,
       events: [],
+      checkpoint: {
+        attempt: 1,
+        files: repository?.map(({ path, digest }) => ({ path, digest })),
+      },
     };
+    return streamRun(res, run, repository);
+  });
+
+  app.post("/api/runs/:id/resume", async (req, res) => {
+    if (busy) return res.status(409).json({ error: "已有工作流在运行" });
+    const id = cursorSchema.safeParse(req.params.id);
+    const input = resumeSchema.safeParse(req.body ?? {});
+    if (!id.success || !input.success)
+      return res.status(400).json({ error: "续跑参数无效，请使用原运行记录" });
+    const run = store.loadRun(id.data);
+    if (!run) return res.status(404).json({ error: "运行记录不存在" });
+    const { attempt, review } = input.data;
+    if (
+      !canResume(run) ||
+      !run.checkpoint ||
+      (attempt !== undefined && attempt !== run.checkpoint.attempt)
+    )
+      return res
+        .status(409)
+        .json({ error: "记录已更新或无法续跑，请刷新历史" });
+    if (run.mode !== mode)
+      return res.status(409).json({ error: "请恢复原运行模式后续跑" });
+    const repository = review && indexSources(review.files);
+    const files = run.checkpoint.files;
+    if (
+      files?.length !== repository?.length ||
+      files?.some(
+        ({ path, digest }, i) =>
+          path !== repository?.[i].path || digest !== repository[i].digest,
+      )
+    )
+      return res
+        .status(409)
+        .json({ error: "请重新选择与原审查路径、内容和顺序一致的文件" });
+    if (mode === "model" && review && !review.allowModel)
+      return res.status(403).json({ error: "请重新确认向模型发送审查文件" });
+    run.checkpoint.attempt++;
+    return streamRun(res, run, repository);
+  });
+
+  async function streamRun(res: Response, run: Run, repository?: Repository) {
+    const completed = new Map<string, string>();
+    for (const event of run.events)
+      if (event.type === "done") completed.set(event.id!, event.text!);
+    const offset = run.events.length;
+    const began = performance.now();
+    const priorMs = run.metrics?.durationMs ?? 0;
+    const metrics: NodeMetric[] = [...(run.metrics?.nodes ?? [])];
+    const measure = () =>
+      summarizeMetrics(metrics, priorMs + performance.now() - began);
+    let collecting = true;
+    const controller = new AbortController();
+    store.checkpoint(run);
+    busy = true;
     const timer = setTimeout(
       () => controller.abort(new DOMException("Run timeout", "TimeoutError")),
       180000,
@@ -117,7 +172,18 @@ export function createApp(env: NodeJS.ProcessEnv = process.env) {
       if (!res.destroyed) res.write("data: " + JSON.stringify(event) + "\n\n");
     }
     function emit(event: RunEvent) {
+      if (!collecting) return;
       run.events.push(event);
+      if (event.type === "start" || event.type === "done") {
+        run.metrics = measure();
+        try {
+          // Commit each sibling independently before a done frame or downstream work.
+          store.checkpoint(run);
+        } catch {
+          run.events.pop();
+          throw new ExecutionFailure("checkpoint_failed", event.id);
+        }
+      }
       send(event);
     }
     let executionError: string | undefined;
@@ -130,15 +196,20 @@ export function createApp(env: NodeJS.ProcessEnv = process.env) {
         (metric) => {
           if (collecting) metrics.push(metric);
         },
+        completed,
       );
     } catch (error) {
       const failure = classifyFailure(error, controller.signal);
       // A graph-wide cancellation may arrive before the node promise rejects.
-      const active = run.events.filter(
-        (e) =>
-          e.type === "start" &&
-          !run.events.some((done) => done.type === "done" && done.id === e.id),
-      );
+      const active = run.events
+        .slice(offset)
+        .filter(
+          (e) =>
+            e.type === "start" &&
+            !run.events.some(
+              (done) => done.type === "done" && done.id === e.id,
+            ),
+        );
       const nodeId =
         failure.nodeId ?? (active.length === 1 ? active[0].id : undefined);
       executionError = failure.message;
@@ -160,7 +231,8 @@ export function createApp(env: NodeJS.ProcessEnv = process.env) {
       collecting = false;
       clearTimeout(timer);
     }
-    run.metrics = summarizeMetrics(metrics, performance.now() - began);
+    run.metrics = measure();
+    if (!executionError && run.checkpoint) delete run.checkpoint.files;
 
     let terminal: RunTerminal;
     try {
@@ -197,7 +269,7 @@ export function createApp(env: NodeJS.ProcessEnv = process.env) {
     }
     send(terminal);
     res.end();
-  });
+  }
   app.use("/api", (_, res) => res.status(404).json({ error: "接口不存在" }));
   const handleError: ErrorRequestHandler = (error, _req, res, next) => {
     if (res.headersSent) return next(error);
