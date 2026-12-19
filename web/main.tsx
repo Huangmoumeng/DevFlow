@@ -19,6 +19,7 @@ import {
 } from "@xyflow/react";
 import {
   CircleX,
+  CircleStop,
   Workflow,
   Play,
   Plus,
@@ -43,6 +44,7 @@ import "./style.css";
 import {
   connectionIssue,
   canResume,
+  attemptStart,
   currentEvents,
   nodeStatus,
   example,
@@ -51,8 +53,29 @@ import {
   type Step,
   type RunEvent,
   type Run,
+  type Subscription,
 } from "../shared/flow";
-import { getDraft, getHistory, saveDraft, runFlow, resumeFlow } from "./api";
+import {
+  getDraft,
+  getHistory,
+  saveDraft,
+  runFlow,
+  resumeFlow,
+  getRun,
+  watchRun,
+  cancelRun,
+  type StreamHooks,
+} from "./api";
+
+const watchKey = "devflow.watch";
+function rememberWatch(id?: string) {
+  try {
+    if (id) sessionStorage.setItem(watchKey, id);
+    else sessionStorage.removeItem(watchKey);
+  } catch {
+    // Browser storage is optional. Active runs can be discovered on refresh.
+  }
+}
 
 const statusLabels = {
   waiting: "等待",
@@ -136,6 +159,9 @@ function Studio() {
   const [active, select] = useState("n1");
   const [mode, setMode] = useState("loading");
   const [busy, setBusy] = useState(false);
+  const [subscription, setSubscription] = useState<Subscription | null>(null);
+  const [reconnecting, setReconnecting] = useState(false);
+  const [cancelling, setCancelling] = useState(false);
   const [snapshot, setSnapshot] = useState(example);
   const [resumed, setResumed] = useState<number | null>(null);
   const [events, setEvents] = useState<RunEvent[]>([]);
@@ -166,9 +192,24 @@ function Studio() {
   }
   useEffect(() => {
     getDraft()
-      .then((data) => {
+      .then(async (data) => {
         load(data.flow);
-        setMode(data.mode);
+        let task: Run | null;
+        try {
+          task = await getRun();
+          if (!task) {
+            let previous: string | null = null;
+            try {
+              previous = sessionStorage.getItem(watchKey);
+            } catch {
+              /* optional */
+            }
+            if (previous) task = await getRun(previous);
+          }
+        } finally {
+          setMode(data.mode);
+        }
+        if (task) return attach(task);
       })
       .catch((e) =>
         say(
@@ -271,10 +312,45 @@ function Studio() {
     )
       return;
     const reused = prior?.events.filter((e) => e.type === "done") ?? [];
+    return observe(target, reused, prior !== undefined, (emit, hooks) =>
+      prior
+        ? resumeFlow(prior.id, prior.checkpoint!.attempt, emit, review, hooks)
+        : runFlow(target, emit, review, hooks),
+    );
+  }
+  async function reconnect(id: string) {
+    setBusy(true);
+    try {
+      const task = await getRun(id);
+      if (task) await attach(task);
+    } finally {
+      setBusy(false);
+    }
+  }
+  function attach(task: Run) {
+    const attempt = task.checkpoint?.attempt ?? 1;
+    // The GET stream replays this entire attempt. Only seed earlier done events.
+    const reused = task.events
+      .slice(0, attemptStart(task.events, attempt))
+      .filter((e) => e.type === "done");
+    const sub = { runId: task.id, attempt };
+    setSubscription(sub);
+    return observe(task.flow, reused, attempt > 1, (emit, hooks) =>
+      watchRun(sub, emit, hooks),
+    );
+  }
+  async function observe(
+    target: Flow,
+    reused: RunEvent[],
+    resume: boolean,
+    connect: (emit: (e: RunEvent) => void, hooks: StreamHooks) => Promise<void>,
+  ) {
     setHistory(null);
-    setResumed(prior ? reused.length : null);
+    setResumed(resume ? reused.length : null);
     setSnapshot(target);
     setBusy(true);
+    setReconnecting(false);
+    setCancelling(false);
     setTab("result");
     setEvents(reused);
     function emit(e: RunEvent) {
@@ -282,12 +358,32 @@ function Studio() {
       if (e.type === "finish") say("执行已完成 · 正在保存运行记录");
     }
     try {
-      if (prior)
-        await resumeFlow(prior.id, prior.checkpoint!.attempt, emit, review);
-      else await runFlow(target, emit, review);
-      say(prior ? "续跑完成 · 已更新原记录" : "运行完成 · 结果已存入历史");
+      await connect(emit, {
+        onConnection(sub, retrying) {
+          setSubscription(sub);
+          setReconnecting(retrying);
+          rememberWatch(sub.runId);
+        },
+        onTerminal() {
+          setSubscription(null);
+          rememberWatch();
+        },
+      });
+      say(resume ? "续跑完成 · 已更新原记录" : "运行完成 · 结果已存入历史");
     } finally {
       setBusy(false);
+      setReconnecting(false);
+      setCancelling(false);
+    }
+  }
+  async function cancel() {
+    if (!subscription) return;
+    setCancelling(true);
+    try {
+      await cancelRun(subscription);
+    } catch (error) {
+      setCancelling(false);
+      throw error;
     }
   }
   function results(f: Flow, list: RunEvent[], running = false) {
@@ -308,8 +404,7 @@ function Studio() {
       );
     });
   }
-  const matchesCanvas =
-    resumed === null || JSON.stringify(snapshot) === JSON.stringify(flow);
+  const matchesCanvas = JSON.stringify(snapshot) === JSON.stringify(flow);
   return (
     <main>
       <header>
@@ -341,18 +436,38 @@ function Studio() {
           <Save />
           保存
         </button>
-        <button
-          className="primary"
-          disabled={locked}
-          onClick={() => perform(run)}
-        >
-          {busy ? <Loader className="spin" /> : <Play fill="currentColor" />}
-          {busy
-            ? "运行中"
-            : selection.files.length
-              ? "运行审查 (" + selection.files.length + ")"
-              : "运行工作流"}
-        </button>
+        {busy && subscription ? (
+          <button
+            className="cancel"
+            disabled={cancelling}
+            onClick={() => perform(cancel)}
+          >
+            {cancelling ? <Loader className="spin" /> : <CircleStop />}
+            {cancelling ? "正在取消" : "取消运行"}
+          </button>
+        ) : !busy && subscription ? (
+          <button
+            className="primary"
+            disabled={locked}
+            onClick={() => perform(() => reconnect(subscription.runId))}
+          >
+            <RotateCcw />
+            重新连接
+          </button>
+        ) : (
+          <button
+            className="primary"
+            disabled={locked}
+            onClick={() => perform(run)}
+          >
+            {busy ? <Loader className="spin" /> : <Play fill="currentColor" />}
+            {busy
+              ? "运行中"
+              : selection.files.length
+                ? "运行审查 (" + selection.files.length + ")"
+                : "运行工作流"}
+          </button>
+        )}
       </header>
       <div className="workspace">
         <section>
@@ -521,11 +636,24 @@ function Studio() {
                   <p>在画布中选择一个节点进行配置。</p>
                 )}
               </>
-            ) : events.length || busy ? (
+            ) : events.length || busy || subscription ? (
               <>
-                {resumed !== null && (
+                {subscription && (
+                  <p role="status" className="connection">
+                    {cancelling
+                      ? "已请求取消，等待服务确认"
+                      : reconnecting
+                        ? "连接中断，正在补回进度…"
+                        : busy
+                          ? "运行中 · 关闭页面后任务仍会继续"
+                          : "连接已断开，任务可能仍在运行"}
+                  </p>
+                )}
+                {(resumed !== null || !matchesCanvas) && (
                   <p className="resume-context">
-                    按历史快照续跑 · 复用 {resumed} 个节点
+                    {resumed !== null
+                      ? "按历史快照续跑 · 复用 " + resumed + " 个节点"
+                      : "本次运行需求"}
                     <br />
                     {snapshot.task}
                     {!matchesCanvas && (

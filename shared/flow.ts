@@ -53,6 +53,30 @@ export type RunTerminal = z.infer<typeof terminalSchema>;
 export const streamSchema = z.union([runEventSchema, terminalSchema]);
 export type RunStreamEvent = z.infer<typeof streamSchema>;
 
+export const attemptSchema = z.number().int().positive();
+export const cancelSchema = z
+  .object({ attempt: attemptSchema.optional() })
+  .strict();
+export const cancellingSchema = z.object({ cancelling: z.literal(true) });
+export const subscriptionSchema = z.object({
+  runId: z.uuid(),
+  attempt: attemptSchema,
+});
+export type Subscription = z.infer<typeof subscriptionSchema>;
+export const frameSchema = subscriptionSchema.extend({
+  seq: z.number().int().positive(),
+});
+
+// The SSE id also travels in the JSON payload for fetch-based subscribers.
+export function parseFrame(block: string) {
+  const match = /^id: (\d+)\ndata: (.+)$/.exec(block);
+  if (!match) throw Error("事件格式错误");
+  const raw: unknown = JSON.parse(match[2]);
+  const meta = frameSchema.parse(raw);
+  if (String(meta.seq) !== match[1]) throw Error("事件序号不一致");
+  return { ...meta, event: streamSchema.parse(raw) };
+}
+
 const mode = z.enum(["demo", "model"]);
 export const validFlowSchema = flowSchema.refine((flow) => {
   try {
@@ -65,7 +89,7 @@ export const validFlowSchema = flowSchema.refine((flow) => {
 export const draftSchema = z.object({ flow: validFlowSchema, mode });
 export const resumeSchema = z
   .object({
-    attempt: z.number().int().positive().optional(),
+    attempt: attemptSchema.optional(),
     review: reviewSchema.optional(),
   })
   .strict();
@@ -80,7 +104,7 @@ export const progressSchema = z
     metrics: runMetricsSchema.optional(),
     checkpoint: z
       .object({
-        attempt: z.number().int().positive(),
+        attempt: attemptSchema,
         files: manifestSchema.optional(),
       })
       .optional(),
@@ -96,6 +120,16 @@ export const runSchema = progressSchema.refine((run) => {
   return last === "finish" || last === "error";
 });
 export type Run = z.infer<typeof runSchema>;
+export const snapshotSchema = z.object({ run: progressSchema.nullable() });
+/** The next manual attempt begins after the preceding error. */
+export function attemptStart(events: RunEvent[], attempt: number) {
+  if (attempt === 1) return 0;
+  let current = 1;
+  for (const [i, event] of events.entries()) {
+    if (event.type === "error" && ++current === attempt) return i + 1;
+  }
+  throw Error("执行次数与记录不一致");
+}
 export function canResume(run: Run) {
   return !!run.checkpoint && run.events.at(-1)?.type === "error";
 }

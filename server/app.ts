@@ -2,6 +2,12 @@ import { reviewSchema } from "../shared/repository.ts";
 import { indexSources, type Repository } from "./repository.ts";
 import express, { type ErrorRequestHandler, type Response } from "express";
 import { openStore } from "./store.ts";
+import {
+  acknowledgement,
+  attemptQuery,
+  RunStream,
+  sequence,
+} from "./streams.ts";
 import { join, resolve } from "node:path";
 import { root } from "./config.ts";
 import { classifyFailure, ExecutionFailure } from "./failures.ts";
@@ -11,11 +17,11 @@ import {
   flowSchema,
   resumeSchema,
   canResume,
+  cancelSchema,
   cursorSchema,
   validateGraph,
   type Run,
   type RunEvent,
-  type RunStreamEvent,
   type RunTerminal,
 } from "../shared/flow.ts";
 import { demoAgent, execute, modelAgent } from "./engine.ts";
@@ -68,9 +74,64 @@ export function createApp(env: NodeJS.ProcessEnv = process.env) {
     res.json({ saved: true });
   });
 
-  let busy = false;
+  let active: { stream: RunStream; controller: AbortController } | undefined;
+  let unsaved: RunStream | undefined;
+  let closing = false;
+  function findRun(id: string) {
+    if (active?.stream.run.id === id) return active.stream.run;
+    if (unsaved?.run.id === id) return unsaved.run;
+    return store.readRun(id);
+  }
+  app.get("/api/runs/active", (_, res) => {
+    res.json({ run: active?.stream.run ?? null });
+  });
+  app.get("/api/runs/:id", (req, res) => {
+    const id = cursorSchema.safeParse(req.params.id);
+    if (!id.success) return res.status(400).json({ error: "运行编号无效" });
+    const run = findRun(id.data);
+    if (!run) return res.status(404).json({ error: "运行记录不存在" });
+    res.json({ run });
+  });
+  app.get("/api/runs/:id/events", (req, res) => {
+    const id = cursorSchema.safeParse(req.params.id);
+    const after = sequence
+      .optional()
+      .safeParse(req.get("Last-Event-ID") ?? req.query.afterSeq);
+    const attempt = attemptQuery.optional().safeParse(req.query.attempt);
+    if (!id.success || !after.success || !attempt.success)
+      return res
+        .status(400)
+        .json({ error: "运行编号、执行次数或事件序号无效" });
+    const run = findRun(id.data);
+    if (!run) return res.status(404).json({ error: "运行记录不存在" });
+    const latest = run.checkpoint?.attempt ?? 1;
+    if (attempt.data && attempt.data > latest)
+      return res.status(404).json({ error: "指定的执行次数不存在" });
+    const stream =
+      [active?.stream, unsaved].find(
+        (s) => s?.run === run && s.attempt === (attempt.data ?? latest),
+      ) ?? new RunStream(run, attempt.data);
+    return stream.subscribe(res, after.data);
+  });
+  app.post("/api/runs/:id/cancel", (req, res) => {
+    const id = cursorSchema.safeParse(req.params.id);
+    const input = cancelSchema.safeParse(req.body ?? {});
+    if (!id.success || !input.success)
+      return res.status(400).json({ error: "取消参数无效" });
+    if (!findRun(id.data))
+      return res.status(404).json({ error: "运行记录不存在" });
+    if (
+      !active ||
+      active.stream.run.id !== id.data ||
+      (input.data.attempt !== undefined &&
+        input.data.attempt !== active.stream.attempt)
+    )
+      return res.status(409).json({ error: "本次执行已结束，请查看运行历史" });
+    active.controller.abort();
+    res.status(202).json({ cancelling: true });
+  });
   app.post("/api/runs", async (req, res) => {
-    if (busy) return res.status(409).json({ error: "已有工作流在运行" });
+    if (active) return res.status(409).json({ error: "已有工作流在运行" });
     const parsed = flowSchema.safeParse(req.body);
     if (!parsed.success)
       return res
@@ -108,12 +169,13 @@ export function createApp(env: NodeJS.ProcessEnv = process.env) {
   });
 
   app.post("/api/runs/:id/resume", async (req, res) => {
-    if (busy) return res.status(409).json({ error: "已有工作流在运行" });
+    if (active) return res.status(409).json({ error: "已有工作流在运行" });
     const id = cursorSchema.safeParse(req.params.id);
     const input = resumeSchema.safeParse(req.body ?? {});
     if (!id.success || !input.success)
       return res.status(400).json({ error: "续跑参数无效，请使用原运行记录" });
     const run = store.loadRun(id.data);
+    if (unsaved?.run.id === id.data) unsaved = undefined;
     if (!run) return res.status(404).json({ error: "运行记录不存在" });
     const { attempt, review } = input.data;
     if (
@@ -144,7 +206,25 @@ export function createApp(env: NodeJS.ProcessEnv = process.env) {
     return streamRun(res, run, repository);
   });
 
-  async function streamRun(res: Response, run: Run, repository?: Repository) {
+  function streamRun(res: Response, run: Run, repository?: Repository) {
+    store.checkpoint(run);
+    const stream = new RunStream(run);
+    const controller = new AbortController();
+    active = { stream, controller };
+    stream.subscribe(res);
+    // Only the run owns the abort signal. Disconnecting removes a subscriber.
+    return executeRun(stream, controller, repository).finally(() => {
+      active = undefined;
+      if (closing) store.close();
+    });
+  }
+
+  async function executeRun(
+    stream: RunStream,
+    controller: AbortController,
+    repository?: Repository,
+  ) {
+    const { run } = stream;
     const completed = new Map<string, string>();
     for (const event of run.events)
       if (event.type === "done") completed.set(event.id!, event.text!);
@@ -155,22 +235,10 @@ export function createApp(env: NodeJS.ProcessEnv = process.env) {
     const measure = () =>
       summarizeMetrics(metrics, priorMs + performance.now() - began);
     let collecting = true;
-    const controller = new AbortController();
-    store.checkpoint(run);
-    busy = true;
     const timer = setTimeout(
       () => controller.abort(new DOMException("Run timeout", "TimeoutError")),
       180000,
     );
-    res.on("close", () => controller.abort());
-    res.set({
-      "Content-Type": "text/event-stream; charset=utf-8",
-      "X-Accel-Buffering": "no",
-    });
-    res.flushHeaders();
-    function send(event: RunStreamEvent) {
-      if (!res.destroyed) res.write("data: " + JSON.stringify(event) + "\n\n");
-    }
     function emit(event: RunEvent) {
       if (!collecting) return;
       run.events.push(event);
@@ -184,7 +252,7 @@ export function createApp(env: NodeJS.ProcessEnv = process.env) {
           throw new ExecutionFailure("checkpoint_failed", event.id);
         }
       }
-      send(event);
+      stream.publish(event);
     }
     let executionError: string | undefined;
     try {
@@ -201,7 +269,7 @@ export function createApp(env: NodeJS.ProcessEnv = process.env) {
     } catch (error) {
       const failure = classifyFailure(error, controller.signal);
       // A graph-wide cancellation may arrive before the node promise rejects.
-      const active = run.events
+      const pending = run.events
         .slice(offset)
         .filter(
           (e) =>
@@ -211,7 +279,7 @@ export function createApp(env: NodeJS.ProcessEnv = process.env) {
             ),
         );
       const nodeId =
-        failure.nodeId ?? (active.length === 1 ? active[0].id : undefined);
+        failure.nodeId ?? (pending.length === 1 ? pending[0].id : undefined);
       executionError = failure.message;
       controller.abort();
       console.error(
@@ -221,7 +289,7 @@ export function createApp(env: NodeJS.ProcessEnv = process.env) {
           runId: run.id,
           nodeId: nodeId ?? null,
           activeNodeIds:
-            !nodeId && active.length ? active.map((e) => e.id) : undefined,
+            !nodeId && pending.length ? pending.map((e) => e.id) : undefined,
           code: failure.code,
           mode,
         }),
@@ -237,15 +305,9 @@ export function createApp(env: NodeJS.ProcessEnv = process.env) {
     let terminal: RunTerminal;
     try {
       store.saveRun(run);
-      terminal = executionError
-        ? {
-            type: "failed",
-            runId: run.id,
-            stage: "execution",
-            text: executionError,
-          }
-        : { type: "saved", runId: run.id };
+      terminal = acknowledgement(run);
     } catch (error) {
+      unsaved = stream;
       const sqlite = error as NodeJS.ErrnoException & { errcode?: number };
       console.error(
         JSON.stringify({
@@ -264,11 +326,8 @@ export function createApp(env: NodeJS.ProcessEnv = process.env) {
           ? executionError + "；运行记录也未能保存"
           : "执行已完成，但运行记录保存失败，请保留当前结果",
       };
-    } finally {
-      busy = false;
     }
-    send(terminal);
-    res.end();
+    stream.finish(terminal);
   }
   app.use("/api", (_, res) => res.status(404).json({ error: "接口不存在" }));
   const handleError: ErrorRequestHandler = (error, _req, res, next) => {
@@ -285,5 +344,13 @@ export function createApp(env: NodeJS.ProcessEnv = process.env) {
   };
   app.use("/api", handleError);
   app.use(express.static(join(root, "dist", "web")));
-  return { app, mode, close: store.close };
+  return {
+    app,
+    mode,
+    close() {
+      closing = true;
+      if (active) active.controller.abort();
+      else store.close();
+    },
+  };
 }

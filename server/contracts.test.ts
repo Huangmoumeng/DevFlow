@@ -37,7 +37,7 @@ test("connection checks agree with server validation for every pair on the examp
   );
 });
 
-test("completed siblings stay done while active and unstarted nodes settle on failure or disconnect", () => {
+test("completed siblings stay done while active and unstarted nodes settle on failure or cancellation", () => {
   const events: RunEvent[] = [
     { type: "start", id: "n1" },
     { type: "done", id: "n1", text: "ok" },
@@ -79,10 +79,29 @@ test("client rejects invalid draft, mode, history, cursor and save responses", a
 });
 
 test("invalid streams cannot pass malformed events to the UI", async (t) => {
+  const runId = crypto.randomUUID();
   t.mock.method(
     globalThis,
     "fetch",
-    async () => new Response('data: {"type":"done","id":"n1"}\n\n'),
+    async () =>
+      new Response(
+        "id: 1\ndata: " +
+          JSON.stringify({
+            runId,
+            attempt: 1,
+            seq: 1,
+            type: "done",
+            id: "n1",
+          }) +
+          "\n\n",
+        {
+          headers: {
+            "X-Run-Id": runId,
+            "X-Run-Attempt": "1",
+            "X-After-Seq": "0",
+          },
+        },
+      ),
   );
   const seen: RunEvent[] = [];
   await assert.rejects(

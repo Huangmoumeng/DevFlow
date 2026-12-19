@@ -9,11 +9,28 @@ const saved = {
   runId: "f47ac10b-58cc-4372-a567-0e02b2c3d479",
 } as const;
 
+function frame(event: RunStreamEvent, seq: number) {
+  return (
+    "id: " +
+    seq +
+    "\ndata: " +
+    JSON.stringify({ ...event, runId: saved.runId, attempt: 1, seq }) +
+    "\n\n"
+  );
+}
+function headers(after = 0) {
+  return {
+    "X-Run-Id": saved.runId,
+    "X-Run-Attempt": "1",
+    "X-After-Seq": String(after),
+  };
+}
+
 function stream(t: TestContext, events: RunStreamEvent[], close = true) {
   const body = new ReadableStream<Uint8Array>({
     start(controller) {
       const bytes = new TextEncoder().encode(
-        events.map((e) => "data: " + JSON.stringify(e) + "\n\n").join(""),
+        events.map((e, i) => frame(e, i + 1)).join(""),
       );
       // Split inside the final frame, before its terminating blank line.
       controller.enqueue(bytes.slice(0, -1));
@@ -21,8 +38,57 @@ function stream(t: TestContext, events: RunStreamEvent[], close = true) {
       if (close) controller.close();
     },
   });
-  t.mock.method(globalThis, "fetch", async () => new Response(body));
+  let first = true;
+  t.mock.method(globalThis, "fetch", async () => {
+    if (!first)
+      return Response.json({ error: "无法确认保存状态" }, { status: 404 });
+    first = false;
+    return new Response(body, { headers: headers() });
+  });
 }
+
+test("client reconnects with the last contiguous sequence and discards duplicates and partial frames", async (t) => {
+  const start = { type: "start", id: "n1" } as const;
+  const done = { type: "done", id: "n1", text: "已完成" } as const;
+  const calls: string[] = [];
+  const responses = [
+    new Response(frame(start, 1) + frame(done, 2).slice(0, -1), {
+      headers: headers(),
+    }),
+    new Response(frame(finish, 3), { headers: headers(1) }),
+    new Response(
+      ": keep-alive\n\n" + frame(start, 1) + frame(done, 2) + frame(finish, 3),
+      { headers: headers(1) },
+    ),
+    new Response(frame(saved, 4), { headers: headers(3) }),
+  ];
+  t.mock.method(globalThis, "fetch", async (url: string, init: RequestInit) => {
+    calls.push((init.method ?? "GET") + " " + url);
+    return responses.shift();
+  });
+  const seen: RunEvent[] = [];
+  const states: boolean[] = [];
+  await runFlow(example, (e) => seen.push(e), undefined, {
+    onConnection: (_, retry) => states.push(retry),
+  });
+  const url = "GET /api/runs/" + saved.runId + "/events?attempt=1&afterSeq=";
+  assert.deepEqual(calls, ["POST /api/runs", url + "1", url + "1", url + "3"]);
+  assert.deepEqual(seen, [start, done, finish]);
+  assert.deepEqual(states, [false, true, false, true, false, true, false]);
+});
+
+test("client rejects cross-run acknowledgements even after finish", async (t) => {
+  const wrong = frame(saved, 2).replace(saved.runId, crypto.randomUUID());
+  t.mock.method(
+    globalThis,
+    "fetch",
+    async () => new Response(frame(finish, 1) + wrong, { headers: headers() }),
+  );
+  await assert.rejects(
+    runFlow(example, () => {}),
+    /无法确认/,
+  );
+});
 
 test(
   "client accepts saved without waiting for EOF and emits execution events only",

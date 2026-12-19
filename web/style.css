@@ -495,6 +495,18 @@ pre {
 .resume-context p {
   margin: 0 0 8px;
 }
+.cancel {
+  color: #b33535;
+  background: #fff6f5;
+  border-color: #efc6c2;
+}
+.cancel:hover {
+  background: #ffebe8;
+}
+.connection {
+  color: #5146bd;
+  margin: 0 0 16px;
+}
 summary .pill {
   margin-left: 8px;
 }

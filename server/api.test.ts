@@ -13,9 +13,9 @@ import { dirname, join } from "node:path";
 import { test, type TestContext } from "node:test";
 import {
   example,
+  parseFrame,
   type Run,
   type RunEvent,
-  type RunTerminal,
 } from "../shared/flow.ts";
 import { createApp } from "./app.ts";
 
@@ -108,11 +108,17 @@ async function readRun(response: Response) {
   );
   const frames = (await response.text()).split("\n\n");
   assert.equal(frames.pop(), "", "missing SSE frame terminator");
-  const events = frames.map((frame) => {
-    assert.ok(frame.startsWith("data: "));
-    return JSON.parse(frame.slice(6));
-  });
-  const terminal: RunTerminal = events.pop();
+  const base = Number(response.headers.get("x-after-seq"));
+  const events = frames
+    .filter((f) => !f.startsWith(":"))
+    .map((frame, i) => {
+      const { seq, runId, attempt, event } = parseFrame(frame);
+      assert.equal(seq, base + i + 1);
+      assert.equal(runId, response.headers.get("x-run-id"));
+      assert.equal(attempt, Number(response.headers.get("x-run-attempt")));
+      return event;
+    });
+  const terminal = events.pop()!;
   assert.ok(terminal.type === "saved" || terminal.type === "failed");
   assert.match(terminal.runId, /^[a-f0-9-]{36}$/);
   assert.ok(
@@ -309,9 +315,10 @@ test("model failure emits error without finish, persists it and releases busy", 
   );
 });
 
-test("disconnect cancels a live stream and allows another run", async (t) => {
-  const logs = captureFailures(t);
-  const { api, first: response } = await pendingModel(t);
+test("disconnect keeps the model running and replay joins live delivery with no duplicates", async (t) => {
+  const { api, first: response, pending } = await pendingModel(t);
+  const id = response.headers.get("x-run-id");
+  const path = "runs/" + id + "/events";
   const reader = response.body!.getReader();
   let frame = "";
   const decoder = new TextDecoder();
@@ -320,8 +327,68 @@ test("disconnect cancels a live stream and allows another run", async (t) => {
     assert.equal(done, false);
     frame += decoder.decode(value, { stream: true });
   }
-  assert.deepEqual(JSON.parse(frame.slice(6)), { type: "start", id: "n1" });
+  assert.deepEqual(parseFrame(frame.trim()).event, { type: "start", id: "n1" });
   await reader.cancel();
+  assert.equal((await (await api.request("runs/active")).json()).run.id, id);
+  await assertApiError(await api.run(), 409);
+  const tail = await api.request(path + "?afterSeq=1");
+  const full = await api.request(path + "?afterSeq=0");
+  reply(pending, "survived");
+  const events = await savedEvents(full);
+  assert.deepEqual(
+    events.map((e) => e.type),
+    ["start", "done", "finish"],
+  );
+  assert.deepEqual(await savedEvents(tail), events.slice(1));
+  assert.equal((await api.history())[0].metrics?.requests, 1);
+  await api.restart();
+  assert.deepEqual(await savedEvents(await api.request(path)), events);
+  const ack = await readRun(
+    await api.request(path, "GET", undefined, { "Last-Event-ID": "3" }),
+  );
+  assert.deepEqual(ack, { events: [], terminal: { type: "saved", runId: id } });
+  assert.equal((await api.request(path + "?afterSeq=4")).status, 204);
+  for (const value of ["-1", "1.5", "5", "1&afterSeq=2", "1e10", ""])
+    await assertApiError(await api.request(path + "?afterSeq=" + value), 400);
+  await assertApiError(
+    await api.request("runs/" + crypto.randomUUID() + "/events"),
+    404,
+  );
+  await assertApiError(await api.request(path + "?attempt=2"), 404);
+  await assertApiError(
+    await api.request("runs/" + id + "/cancel", "POST", {}),
+    409,
+  );
+  assert.equal((await (await api.request("runs/active")).json()).run, null);
+});
+
+test("explicit cancellation with no listeners persists an error, replay and manual resume stay isolated", async (t) => {
+  const logs = captureFailures(t);
+  const { api, first: response } = await pendingModel(t);
+  const id = response.headers.get("x-run-id");
+  const path = "runs/" + id;
+  await response.body!.cancel();
+  await assertApiError(await api.request("runs/bad/cancel", "POST", {}), 400);
+  await assertApiError(
+    await api.request("runs/" + crypto.randomUUID() + "/cancel", "POST", {}),
+    404,
+  );
+  await assertApiError(
+    await api.request(path + "/cancel", "POST", { attempt: 2 }),
+    409,
+  );
+  await assertApiError(
+    await api.request(
+      path + "/cancel",
+      "POST",
+      {},
+      { "sec-fetch-site": "cross-site" },
+    ),
+    403,
+  );
+  const cancel = await api.request(path + "/cancel", "POST", { attempt: 1 });
+  assert.equal(cancel.status, 202);
+  assert.deepEqual(await cancel.json(), { cancelling: true });
   await t.waitFor(async () => assert.equal((await api.history()).length, 1));
   assert.deepEqual((await api.history())[0].events, [
     { type: "start", id: "n1" },
@@ -329,8 +396,21 @@ test("disconnect cancels a live stream and allows another run", async (t) => {
   ]);
   checkFailureLog(logs, (await api.history())[0].id, "cancelled");
   const [cancelled] = await api.history();
-  await savedEvents(
-    await api.request("runs/" + cancelled.id + "/resume", "POST", {}),
+  const retry = await api.request(
+    "runs/" + cancelled.id + "/resume",
+    "POST",
+    {},
+  );
+  assert.equal(retry.headers.get("x-after-seq"), "3");
+  const retried = await savedEvents(retry);
+  const replay = await readRun(
+    await api.request(path + "/events?attempt=1&afterSeq=1"),
+  );
+  assert.equal(replay.terminal.type, "failed");
+  assert.deepEqual(replay.events, cancelled.events.slice(1));
+  assert.deepEqual(
+    await savedEvents(await api.request(path + "/events?attempt=2&afterSeq=3")),
+    retried,
   );
   assert.equal((await api.history())[0].checkpoint?.attempt, 2);
   assert.equal((await savedEvents(await api.run())).at(-1)?.type, "finish");
@@ -395,6 +475,10 @@ test("SQLite write failure sends failed, logs safe metadata and releases busy", 
     );
     assert.equal(terminal.type, "failed");
     assert.equal(terminal.stage, "persistence");
+    const replay = await readRun(
+      await api.request("runs/" + terminal.runId + "/events?afterSeq=3"),
+    );
+    assert.deepEqual(replay, { events: [], terminal });
     assert.match(terminal.text, /保存失败/);
     assert.doesNotMatch(terminal.text, /private database detail/);
     assert.deepEqual(await api.history(), []);

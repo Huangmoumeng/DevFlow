@@ -100,6 +100,13 @@ function prepareStore(db: DatabaseSync) {
   const older = db.prepare(
     "SELECT id, body FROM docs WHERE id!='draft' AND rowid < ? ORDER BY rowid DESC LIMIT ?",
   );
+  function readRun(id: string) {
+    const row = getRun.get(id);
+    if (!row) return;
+    const run = runSchema.parse(decode(row.body));
+    if (run.id !== id) throw Error("Invalid stored run id");
+    return run;
+  }
   function draft() {
     const doc = readDraft.get();
     return doc ? validFlowSchema.parse(decode(doc.body)) : example;
@@ -118,14 +125,11 @@ function prepareStore(db: DatabaseSync) {
       );
     },
     saveRun,
+    readRun,
     loadRun(id: string) {
       // A previous final history write may have failed after committing nodes.
       recover(id);
-      const row = getRun.get(id);
-      if (!row) return;
-      const run = runSchema.parse(decode(row.body));
-      if (run.id !== id) throw Error("Invalid stored run id");
-      return run;
+      return readRun(id);
     },
     history(before?: string) {
       const anchor = before ? cursor.get(before) : undefined;

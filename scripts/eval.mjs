@@ -10,7 +10,7 @@ import { createApp } from "../server/app.ts";
 import { root } from "../server/config.ts";
 import { reviewInstruction } from "../server/repository.ts";
 import { reviewSchema, linesOf } from "../shared/repository.ts";
-import { runSchema, streamSchema } from "../shared/flow.ts";
+import { runSchema, parseFrame } from "../shared/flow.ts";
 
 const { values: options } = parseArgs({
   options: {
@@ -270,10 +270,8 @@ async function evaluate(url, fixture, arm) {
   const stream = (await response.text())
     .trimEnd()
     .split("\n\n")
-    .map((line) => {
-      assert.ok(line.startsWith("data: "));
-      return streamSchema.parse(JSON.parse(line.slice(6)));
-    });
+    .filter((line) => !line.startsWith(":"))
+    .map((line) => parseFrame(line).event);
   const terminal = stream.at(-1);
   assert.ok(["saved", "failed"].includes(terminal.type));
   assert.notEqual(

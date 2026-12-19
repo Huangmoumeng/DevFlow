@@ -141,20 +141,38 @@ try {
   assert.equal(await page.locator("article > details").count(), 10);
   await page.getByText("关闭", { exact: true }).click();
 
+  const simulated = crypto.randomUUID();
   await page.route("**/api/runs", (route) =>
     route.fulfill({
       contentType: "text/event-stream",
+      headers: {
+        "X-Run-Id": simulated,
+        "X-Run-Attempt": "1",
+        "X-After-Seq": "0",
+      },
       body: [
         { type: "start", id: "n1" },
         { type: "error", nodeId: "n1", text: "模拟中断" },
         {
           type: "failed",
-          runId: crypto.randomUUID(),
+          runId: simulated,
           stage: "execution",
           text: "模拟中断",
         },
       ]
-        .map((event) => "data: " + JSON.stringify(event) + "\n\n")
+        .map(
+          (event, i) =>
+            "id: " +
+            (i + 1) +
+            "\ndata: " +
+            JSON.stringify({
+              ...event,
+              runId: simulated,
+              attempt: 1,
+              seq: i + 1,
+            }) +
+            "\n\n",
+        )
         .join(""),
     }),
   );
@@ -168,11 +186,41 @@ try {
   assert.equal(await page.locator(".card.skipped").count(), 3);
   assert.equal(await page.locator("aside").getByText("未执行").count(), 3);
   await page.unroute("**/api/runs");
-  // Reload after the first durable result. Continue without overwriting an edit.
+  // Truncate a real run's response after one event, including half a second frame.
+  let submissions = 0;
+  await page.route("**/api/runs", async (route) => {
+    submissions++;
+    const response = await route.fetch();
+    const text = await response.text();
+    const end = text.indexOf("\n\n") + 2;
+    await route.fulfill({ response, body: text.slice(0, end + 10) });
+  });
+  const catchUp = page.waitForRequest(
+    (req) =>
+      req.method() === "GET" &&
+      req.url().includes("/events?attempt=1&afterSeq=1"),
+  );
+  await page.getByText("运行工作流", { exact: true }).click();
+  await catchUp;
+  await page.getByText("运行完成 · 结果已存入历史").waitFor();
+  assert.equal(await page.locator("aside pre").count(), 4);
+  assert.equal(submissions, 1);
+  await page.unroute("**/api/runs");
+  // Reload and reattach to the existing attempt. Only explicit cancellation stops it.
+  const reattach = page.waitForRequest((req) =>
+    req.url().includes("/events?attempt=1&afterSeq=0"),
+  );
+  await page.getByText("运行工作流", { exact: true }).click();
+  await page.getByRole("button", { name: "取消运行" }).waitFor();
+  await page.reload();
+  await reattach;
+  await page.getByText("运行完成 · 结果已存入历史").waitFor();
+  assert.equal(await page.locator("aside pre").count(), 4);
   await page.getByText("运行工作流", { exact: true }).click();
   await page.locator(".card.done").first().waitFor();
-  await page.reload();
-  await page.getByText("演示模式").waitFor();
+  await page.getByRole("button", { name: "取消运行" }).click();
+  await page.getByText("运行已取消", { exact: true }).waitFor();
+  await page.getByText("配置", { exact: true }).click();
   await page.getByLabel("工作流需求").fill("保留未保存的修改");
   await page.getByText("历史", { exact: true }).click();
   await page.locator("article > details > summary").first().click();
@@ -269,7 +317,7 @@ try {
   assert.equal(requests, 1);
   assert.deepEqual(errors, []);
   console.log(
-    "PASS · connections, edit, persistence, execution, pagination, failed save, interrupted nodes, manual resume, read-only review, source verification, model consent",
+    "PASS · connections, edit, persistence, execution, pagination, failed save, interrupted nodes, SSE reattach, cancel, manual resume, read-only review, source verification, model consent",
   );
 } finally {
   await browser?.close();
