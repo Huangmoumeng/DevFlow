@@ -10,7 +10,16 @@ export const flowSchema = z.object({
     .array(
       z.object({
         id,
-        role: z.enum(["plan", "web", "api", "review", "custom", "static"]),
+        role: z.enum([
+          "plan",
+          "web",
+          "api",
+          "review",
+          "test",
+          "docs",
+          "custom",
+          "static",
+        ]),
         modelId: z.uuid().optional(),
         label: z.string().trim().min(1).max(32),
         prompt: z.string().trim().min(1).max(3000),

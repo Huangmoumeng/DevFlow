@@ -1,5 +1,12 @@
 import { RepositoryPicker, CitationView, emptySelection } from "./repository";
 import { PatchButton } from "./patch";
+import { Library, icons, dragType } from "./library";
+import {
+  createStep,
+  insertTemplate,
+  nodePresets,
+  type Role,
+} from "../shared/templates";
 import { ModelPicker, ModelSettings, type ModelPickerProps } from "./models";
 import type { Catalog } from "../shared/models";
 import { useEffect, useState } from "react";
@@ -25,15 +32,9 @@ import {
   CircleStop,
   Workflow,
   Play,
-  Plus,
   Save,
   History,
-  PanelTop,
-  Server,
   ListChecks,
-  ScanLine,
-  FileSearch,
-  Bot,
   Check,
   Loader,
   X,
@@ -54,7 +55,6 @@ import {
   currentEvents,
   nodeStatus,
   example,
-  staticStep,
   hasModelSteps,
   usesModel,
   defaultModeChanged,
@@ -99,19 +99,13 @@ type HistoryPage = Awaited<ReturnType<typeof getHistory>> & {
   cursors: string[];
 };
 
-const icons = {
-  plan: ListChecks,
-  web: PanelTop,
-  api: Server,
-  review: ScanLine,
-  static: FileSearch,
-  custom: Bot,
-};
 const names = {
   plan: "Planner",
   web: "Frontend",
   api: "Backend",
   review: "Reviewer",
+  test: "Tester",
+  docs: "Writer",
   static: "本地 JS/TS",
   custom: "Custom",
 };
@@ -198,7 +192,7 @@ function Studio() {
   const [history, setHistory] = useState<HistoryPage | null>(null);
   const [paging, setPaging] = useState(false);
   const [tab, setTab] = useState<"config" | "result">("config");
-  const { fitView } = useReactFlow();
+  const { fitView, screenToFlowPosition } = useReactFlow();
   const current = nodes.find((n) => n.id === active)?.data.step;
   const flow: Flow = {
     task,
@@ -235,9 +229,9 @@ function Studio() {
   const fit = () =>
     setTimeout(() => void fitView({ padding: 0.24, maxZoom: 1.1 }), 60);
   function load(f: Flow) {
+    say("");
     setSavedRunId(undefined);
     setResumed(null);
-    setSelection(emptySelection);
     setNodes(asNodes(f));
     setEdges(asEdges(f));
     setTask(f.task);
@@ -306,9 +300,25 @@ function Studio() {
       ),
     );
   }
-  function add(local = false) {
+  function insert(block: Flow) {
+    const next = insertTemplate(flow, block);
+    setNodes(asNodes(next));
+    setEdges(asEdges(next));
+    select(next.steps[flow.steps.length].id);
+    setTab("config");
+    say(
+      "已插入 " +
+        block.steps.length +
+        " 个节点，内部连线已保留。可自行连接到原流程。",
+    );
+    fit();
+  }
+  function add(role: Role, drop?: Step["position"]) {
+    if (locked) return;
     if (nodes.length >= 12) return say("最多添加 12 个节点");
-    const id = "n" + crypto.randomUUID();
+    const local = role === "static";
+    if (local && flow.steps.some((s) => s.role === "static"))
+      return say("画布已有静态检查节点");
     const target =
       flow.steps.find((s) => s.role === "review") ?? current ?? flow.steps[0];
     const position = local
@@ -320,15 +330,8 @@ function Studio() {
           x: 180,
           y: Math.max(0, ...nodes.map((n) => n.position.y)) + 155,
         };
-    const step: Step = local
-      ? { ...staticStep, id, position }
-      : {
-          id,
-          position,
-          role: "custom",
-          label: "自定义任务",
-          prompt: "根据需求和上游输出，补充可执行的测试用例。",
-        };
+    const step = createStep(role, drop ?? position);
+    const { id } = step;
     setNodes((ns) => [...ns, ...asNodes({ steps: [step], links: [], task })]);
     if (local) {
       setEdges((es) =>
@@ -341,7 +344,7 @@ function Studio() {
     }
     select(id);
     setTab("config");
-    fit();
+    if (!drop) fit();
   }
   async function perform(action: () => Promise<void>) {
     say("");
@@ -616,33 +619,33 @@ function Studio() {
       </header>
       <div className="workspace">
         <section>
-          <div className="tools">
-            <button disabled={locked} onClick={() => add()}>
-              <Plus />
-              添加节点
-            </button>
-            {!flow.steps.some((s) => s.role === "static") && (
-              <button
-                disabled={locked}
-                onClick={() => add(true)}
-                title="添加本地 JS/TS 检查并连接到审查节点"
-              >
-                <FileSearch /> 静态检查
-              </button>
-            )}
-            <button
-              disabled={locked}
-              title="恢复示例"
-              aria-label="恢复示例"
-              onClick={() => {
-                if (confirm("用示例替换当前画布？保存后才会覆盖草稿。"))
-                  load(example);
-              }}
-            >
-              <RotateCcw />
-            </button>
-          </div>
+          <Library
+            flow={flow}
+            locked={locked}
+            add={add}
+            insert={insert}
+            replace={load}
+          />
           <ReactFlow<CardNode>
+            onDragOver={(event) => {
+              if (locked || !event.dataTransfer.types.includes(dragType))
+                return;
+              event.preventDefault();
+              event.dataTransfer.dropEffect = "copy";
+            }}
+            onDrop={(event) => {
+              const role = event.dataTransfer.getData(dragType);
+              if (locked || !Object.hasOwn(nodePresets, role)) return;
+              event.preventDefault();
+              const { x, y } = screenToFlowPosition({
+                x: event.clientX,
+                y: event.clientY,
+              });
+              add(role as Role, {
+                x: x - 125,
+                y: y - (role === "static" ? 40 : 56),
+              });
+            }}
             nodes={nodes.map((n) => ({
               ...n,
               data: {

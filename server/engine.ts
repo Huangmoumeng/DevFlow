@@ -49,6 +49,8 @@ export const demo: Agent = async (step, task, upstream, signal) => {
     api: "POST /tasks/:id/comments 接收 body 与 parentId。DELETE /comments/:id 校验成员身份与作者权限。",
     review:
       "联调建议：统一 parentId 为空时的格式，补充重复提交、越权删除和父评论已删除的测试。",
+    test: "测试设计：用正常、空内容和重复提交三组输入，分别验证成功结果、表单提示和数据是否重复写入。",
+    docs: "文档提纲：说明适用角色与前置条件，给出一次完整操作示例，列出常见失败原因和恢复步骤。",
     custom: "自定义节点已接收输入。配置模型后按提示词生成结果。",
     static: "静态检查需要先选择审查文件。",
   };

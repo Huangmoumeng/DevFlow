@@ -140,8 +140,50 @@ try {
   await page.reload();
   await page.getByText("演示模式").waitFor();
   await page.getByText("添加节点").click();
+  const shelf = page.locator(".library-panel");
+  assert.equal(await shelf.locator(".library-node").count(), 8);
+  if (process.env.NODE_SCREENSHOT)
+    await page.screenshot({ path: process.env.NODE_SCREENSHOT });
+  await shelf.getByRole("button", { name: "添加自定义任务" }).click();
   assert.equal(await page.locator(".card").count(), 5);
   await page.getByLabel("删除节点").click();
+  assert.equal(await page.locator(".card").count(), 4);
+  await page.getByText("添加节点").click();
+  await shelf.getByRole("button", { name: "添加后端开发" }).click();
+  assert.equal(await page.getByLabel("节点名称").inputValue(), "后端开发");
+  assert.match(await page.getByLabel("角色提示词").inputValue(), /数据库约束/);
+  await page.getByLabel("删除节点").click();
+  await page.getByText("添加节点").click();
+  await shelf
+    .getByRole("button", { name: "添加测试设计" })
+    .dragTo(page.locator(".react-flow__pane"), {
+      targetPosition: { x: 810, y: 275 },
+    });
+  await page.getByLabel("测试设计的模型").waitFor();
+  assert.equal(await page.getByLabel("节点名称").inputValue(), "测试设计");
+  await page.getByLabel("删除节点").click();
+  const openTemplates = () =>
+    page.getByRole("button", { name: "流程模板", exact: true }).click();
+  await openTemplates();
+  if (process.env.TEMPLATE_SCREENSHOT)
+    await page.screenshot({ path: process.env.TEMPLATE_SCREENSHOT });
+  await shelf.getByLabel("插入后端接口设计").click();
+  assert.equal(await page.locator(".card").count(), 8);
+  await page.locator(".react-flow__edge").nth(6).waitFor({ state: "attached" });
+  await openTemplates();
+  page.once("dialog", (d) => d.dismiss());
+  await shelf.getByLabel("使用需求与验收").click();
+  assert.equal(await page.locator(".card").count(), 8);
+  page.once("dialog", (d) => d.accept());
+  await shelf.getByLabel("使用需求与验收").click();
+  assert.equal(await page.locator(".card").count(), 3);
+  await page.getByText("保存", { exact: true }).click();
+  await page.getByText("工作流已保存").waitFor();
+  await page.reload();
+  await page.getByLabel("文档编写的模型").waitFor();
+  await openTemplates();
+  page.once("dialog", (d) => d.accept());
+  await shelf.getByLabel("使用全栈功能开发").click();
   assert.equal(await page.locator(".card").count(), 4);
   await page.getByLabel("工作流需求").fill("验证审批工作流");
   await page.getByText("保存", { exact: true }).click();
@@ -479,7 +521,7 @@ try {
   assert.equal(requests, 1);
   assert.deepEqual(errors, []);
   console.log(
-    "PASS · model settings, per-node selection, connections, edit, persistence, execution, pagination, failed save, interrupted nodes, SSE reattach, cancel, manual resume, read-only review, static analysis, source verification, model consent, patch approval and Git validation",
+    "PASS · node library, workflow templates, model settings, per-node selection, connections, edit, persistence, execution, pagination, failed save, interrupted nodes, SSE reattach, cancel, manual resume, read-only review, static analysis, source verification, model consent, patch approval and Git validation",
   );
 } finally {
   await browser?.close();

@@ -106,11 +106,14 @@ section {
   position: relative;
   min-width: 0;
 }
-.tools {
+.library {
   position: absolute;
   z-index: 4;
   left: 22px;
   top: 20px;
+  max-width: calc(100% - 32px);
+}
+.tools {
   gap: 8px;
 }
 .tools button,
@@ -403,7 +406,7 @@ pre {
   .panel {
     overflow: visible;
   }
-  .tools {
+  .library {
     left: 10px;
     top: 8px;
   }

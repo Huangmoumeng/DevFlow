@@ -7,7 +7,7 @@ const envFile = join(root, ".env");
 if (existsSync(envFile)) process.loadEnvFile(envFile);
 const { host, port, hostname } = listenOptions(process.env);
 const { app, mode, close } = createApp();
-const server = app.listen(port, host, () => {
+export const server = app.listen(port, host, () => {
   const address = server.address();
   if (address && typeof address !== "string")
     console.log(`DevFlow API · http://${hostname}:${address.port} · ${mode}`);

@@ -136,6 +136,16 @@ export function demoReview(files: Repository, step: Step) {
       /\b(?:test|it|describe|assert)\s*[(.]/,
       "匹配到测试或断言，建议检查是否覆盖失败和边界输入。",
     ]);
+  if (step.role === "test")
+    rules.unshift([
+      /\b(if|throw|catch|raise|except)\b/,
+      "这里有分支或异常处理，建议分别覆盖正常路径和触发边界，断言返回值与副作用。",
+    ]);
+  if (step.role === "docs")
+    rules.unshift([
+      /\b(export|public|def)\b|^#{1,4}\s/,
+      "核对公开接口或文档章节是否说明了输入限制、返回值和调用示例。",
+    ]);
   const findings = files.map(({ file, lines }) => {
     for (const [pattern, note] of rules) {
       const start = lines.findIndex((line) => pattern.test(line)) + 1;
