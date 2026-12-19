@@ -4,6 +4,7 @@ import { PatchError, proposePatch } from "./patch.ts";
 import { indexSources, type Repository } from "./repository.ts";
 import express, { type ErrorRequestHandler, type Response } from "express";
 import { openStore } from "./store.ts";
+import { modelsRouter } from "./models.ts";
 import {
   acknowledgement,
   attemptQuery,
@@ -17,7 +18,10 @@ import { summarizeMetrics, type NodeMetric } from "../shared/metrics.ts";
 
 import {
   flowSchema,
-  hasModelSteps,
+  executionMode,
+  defaultModeChanged,
+  usesModel,
+  type Flow,
   resumeSchema,
   canResume,
   cancelSchema,
@@ -33,6 +37,16 @@ export function createApp(env: NodeJS.ProcessEnv = process.env) {
   const folder = resolve(root, env.DEVFLOW_DATA_DIR || ".data");
   const store = openStore(folder);
   const mode = env.OPENAI_API_KEY?.trim() ? "model" : "demo";
+  function missingProfile(flow: Flow, completed: RunEvent[] = []) {
+    const available = new Set(store.models.all().map((p) => p.id));
+    return flow.steps.some(
+      (s) =>
+        s.modelId &&
+        !available.has(s.modelId) &&
+        !completed.some((e) => e.type === "done" && e.id === s.id),
+    );
+  }
+  const missing = { error: "节点引用的模型已删除，请重新选择模型后运行" };
   const app = express();
 
   app.use("/api", (req, res, next) => {
@@ -73,6 +87,7 @@ export function createApp(env: NodeJS.ProcessEnv = process.env) {
     } catch (e) {
       return res.status(400).json({ error: (e as Error).message });
     }
+    if (missingProfile(flow.data)) return res.status(409).json(missing);
     store.saveDraft(flow.data);
     res.json({ saved: true });
   });
@@ -134,6 +149,10 @@ export function createApp(env: NodeJS.ProcessEnv = process.env) {
     res.status(202).json({ cancelling: true });
   });
   let suggesting = false;
+  app.use(
+    "/api/models",
+    modelsRouter(store.models, env, store.draft, () => !!active || suggesting),
+  );
   app.post("/api/runs/:id/patch", async (req, res) => {
     const id = cursorSchema.safeParse(req.params.id);
     const input = patchRequestSchema.safeParse(req.body);
@@ -143,17 +162,26 @@ export function createApp(env: NodeJS.ProcessEnv = process.env) {
         .json({ error: "请检查引用、文件和替换文本（最多 100 行、12 KiB）" });
     const run = store.readRun(id.data);
     if (!run) return res.status(404).json({ error: "没有已保存的运行记录" });
-    const outbound = input.data.kind === "suggest" && run.mode === "model";
+    const step = run.flow.steps.find((s) => s.id === input.data.nodeId);
+    if (!step) return res.status(404).json({ error: "未找到对应的审查节点" });
+    const outbound =
+      input.data.kind === "suggest" &&
+      usesModel(step, run.defaultMode ?? run.mode);
     if (outbound && suggesting)
       return res.status(409).json({ error: "已有补丁建议在生成，请稍后再试" });
     if (outbound) suggesting = true;
     const controller = new AbortController();
     res.once("close", () => controller.abort());
     try {
+      const config =
+        outbound && step.modelId
+          ? store.models.resolveModel(step.modelId, env)
+          : env;
+      if (!config) return res.status(409).json(missing);
       const result = await proposePatch(
         run,
         input.data,
-        env,
+        config,
         controller.signal,
       );
       if (!res.destroyed) res.json(result);
@@ -199,9 +227,9 @@ export function createApp(env: NodeJS.ProcessEnv = process.env) {
         .json({ error: "请检查审查文件的路径、内容、大小及数量" });
     if (!review.data && parsed.data.steps.some((s) => s.role === "static"))
       return res.status(400).json({ error: "静态检查需要先选择审查文件" });
+    if (missingProfile(parsed.data)) return res.status(409).json(missing);
     if (
-      mode === "model" &&
-      hasModelSteps(parsed.data) &&
+      parsed.data.steps.some((s) => usesModel(s, mode)) &&
       review.data &&
       !review.data.allowModel
     )
@@ -215,7 +243,8 @@ export function createApp(env: NodeJS.ProcessEnv = process.env) {
       id: crypto.randomUUID(),
       created: Date.now(),
       flow: parsed.data,
-      mode,
+      mode: executionMode(parsed.data, mode),
+      defaultMode: parsed.data.steps.some((s) => s.modelId) ? mode : undefined,
       events: [],
       checkpoint: {
         attempt: 1,
@@ -243,8 +272,10 @@ export function createApp(env: NodeJS.ProcessEnv = process.env) {
       return res
         .status(409)
         .json({ error: "记录已更新或无法续跑，请刷新历史" });
-    if (run.mode !== mode)
+    if (defaultModeChanged(run, mode))
       return res.status(409).json({ error: "请恢复原运行模式后续跑" });
+    if (missingProfile(run.flow, run.events))
+      return res.status(409).json(missing);
     const repository = review && indexSources(review.files);
     const files = run.checkpoint.files;
     if (
@@ -258,8 +289,7 @@ export function createApp(env: NodeJS.ProcessEnv = process.env) {
         .status(409)
         .json({ error: "请重新选择与原审查路径、内容和顺序一致的文件" });
     if (
-      mode === "model" &&
-      hasModelSteps(run.flow) &&
+      run.flow.steps.some((s) => usesModel(s, mode)) &&
       review &&
       !review.allowModel
     )
@@ -318,15 +348,26 @@ export function createApp(env: NodeJS.ProcessEnv = process.env) {
     }
     let executionError: string | undefined;
     try {
+      const local = demoAgent(repository);
+      const staticId = run.flow.steps.find((s) => s.role === "static")?.id;
+      const agents = new Map<string, ReturnType<typeof modelAgent>>();
       await execute(
         run.flow,
-        mode === "model" && hasModelSteps(run.flow)
-          ? modelAgent(
-              env,
-              repository,
-              run.flow.steps.find((s) => s.role === "static")?.id,
-            )
-          : demoAgent(repository),
+        (step, ...args) => {
+          if (!usesModel(step, mode)) return local(step, ...args);
+          const key = step.modelId ?? "env";
+          let agent = agents.get(key);
+          if (!agent) {
+            const config = step.modelId
+              ? store.models.resolveModel(step.modelId, env)
+              : env;
+            if (!config)
+              throw new ExecutionFailure("execution_failed", step.id);
+            agent = modelAgent(config, repository, staticId);
+            agents.set(key, agent);
+          }
+          return agent(step, ...args);
+        },
         emit,
         controller.signal,
         (metric) => {
@@ -359,7 +400,7 @@ export function createApp(env: NodeJS.ProcessEnv = process.env) {
           activeNodeIds:
             !nodeId && pending.length ? pending.map((e) => e.id) : undefined,
           code: failure.code,
-          mode,
+          mode: run.mode,
         }),
       );
       emit({ type: "error", code: failure.code, nodeId, text: executionError });

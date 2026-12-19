@@ -1,5 +1,7 @@
 import { RepositoryPicker, CitationView, emptySelection } from "./repository";
 import { PatchButton } from "./patch";
+import { ModelPicker, ModelSettings, type ModelPickerProps } from "./models";
+import type { Catalog } from "../shared/models";
 import { useEffect, useState } from "react";
 import { createRoot } from "react-dom/client";
 import {
@@ -38,11 +40,13 @@ import {
   Trash2,
   RotateCcw,
   SlidersHorizontal,
+  Settings2,
   ArrowDown,
   ChevronRight,
 } from "lucide-react";
 import "@xyflow/react/dist/style.css";
 import "./style.css";
+import "./models.css";
 import {
   connectionIssue,
   canResume,
@@ -52,6 +56,8 @@ import {
   example,
   staticStep,
   hasModelSteps,
+  usesModel,
+  defaultModeChanged,
   validateGraph,
   type Flow,
   type Step,
@@ -61,6 +67,7 @@ import {
 } from "../shared/flow";
 import {
   getDraft,
+  getModels,
   getHistory,
   saveDraft,
   runFlow,
@@ -109,7 +116,12 @@ const names = {
   custom: "Custom",
 };
 type CardNode = Node<
-  { step: Step; status?: ReturnType<typeof nodeStatus>; active?: boolean },
+  {
+    step: Step;
+    status?: ReturnType<typeof nodeStatus>;
+    active?: boolean;
+    picker?: ModelPickerProps;
+  },
   "agent"
 >;
 function Card({ data }: NodeProps<CardNode>) {
@@ -120,7 +132,12 @@ function Card({ data }: NodeProps<CardNode>) {
       aria-label={
         data.status ? label + " · " + statusLabels[data.status] : label
       }
-      className={["card", data.active ? "focus" : "", data.status].join(" ")}
+      className={[
+        "card",
+        role !== "static" ? "with-model" : "",
+        data.active ? "focus" : "",
+        data.status,
+      ].join(" ")}
     >
       {role !== "static" && <Handle type="target" position={Position.Top} />}
       <span className={"symbol " + role}>
@@ -141,6 +158,9 @@ function Card({ data }: NodeProps<CardNode>) {
         <CircleX className="failure" size={17} />
       ) : (
         <span className="dot" />
+      )}
+      {role !== "static" && data.picker && (
+        <ModelPicker step={data.step} options={data.picker} compact />
       )}
       <Handle type="source" position={Position.Bottom} />
     </div>
@@ -164,6 +184,8 @@ function Studio() {
   const [task, setTask] = useState(example.task);
   const [active, select] = useState("n1");
   const [mode, setMode] = useState("loading");
+  const [catalog, setCatalog] = useState<Catalog>({ models: [] });
+  const [settings, setSettings] = useState<{ nodeId?: string }>();
   const [busy, setBusy] = useState(false);
   const [subscription, setSubscription] = useState<Subscription | null>(null);
   const [reconnecting, setReconnecting] = useState(false);
@@ -183,7 +205,33 @@ function Studio() {
     steps: nodes.map((n) => ({ ...n.data.step, position: n.position })),
     links: edges.map(({ source, target }) => ({ source, target })),
   };
-  const locked = busy || reading || mode === "loading";
+  const locked = busy || reading || mode === "loading" || !!settings;
+  const displayed =
+    tab === "result" && (busy || events.length) ? snapshot : flow;
+  const assigned = displayed.steps.filter((s) => usesModel(s, mode));
+  const mixed =
+    !!assigned.length &&
+    displayed.steps.some((s) => s.role !== "static" && !usesModel(s, mode));
+  const picker: ModelPickerProps = {
+    catalog,
+    defaultMode: mode,
+    locked,
+    choose: (id, modelId) => {
+      select(id);
+      setTab("config");
+      assignModel(modelId, id);
+    },
+    add: (nodeId) => setSettings({ nodeId }),
+  };
+  function assignModel(modelId?: string, id?: string) {
+    setNodes((ns) =>
+      ns.map((n) =>
+        n.data.step.role === "static" || (id && n.id !== id)
+          ? n
+          : { ...n, data: { step: { ...n.data.step, modelId } } },
+      ),
+    );
+  }
   const fit = () =>
     setTimeout(() => void fitView({ padding: 0.24, maxZoom: 1.1 }), 60);
   function load(f: Flow) {
@@ -199,8 +247,9 @@ function Studio() {
     fit();
   }
   useEffect(() => {
-    getDraft()
-      .then(async (data) => {
+    Promise.all([getDraft(), getModels()])
+      .then(async ([data, models]) => {
+        setCatalog(models);
         load(data.flow);
         let task: Run | null;
         try {
@@ -328,13 +377,33 @@ function Studio() {
     const files = selected.map(({ path, text }) => ({ path, text }));
     if (!files.length && target.steps.some((s) => s.role === "static"))
       throw Error("静态检查需要先选择审查文件");
+    const destinations = target.steps
+      .filter((step) => usesModel(step, mode))
+      .map((step) => {
+        if (!step.modelId) return catalog.defaultModel ?? "环境模型";
+        const profile = catalog.models.find((p) => p.id === step.modelId);
+        if (!profile) {
+          if (prior?.events.some((e) => e.id === step.id && e.type === "done"))
+            return "已完成节点（复用）";
+          throw Error("「" + step.label + "」的模型已删除，请重新选择");
+        }
+        return (
+          profile.name +
+          " · " +
+          profile.model +
+          " · " +
+          new URL(profile.baseUrl).host
+        );
+      });
     const review = files.length
-      ? { files, allowModel: mode === "model" && hasModelSteps(target) }
+      ? { files, allowModel: destinations.length > 0 }
       : undefined;
     if (
       review?.allowModel &&
       !confirm(
         "本次运行将向配置的模型发送以下文件的全文及上游输出。静态检查节点在本地运行。模型输出可能包含代码片段并保存到本地历史。请确认有权分享并已检查敏感信息。\n\n" +
+          [...new Set(destinations)].join("\n") +
+          "\n\n" +
           files.map((f) => f.path).join("\n"),
       )
     )
@@ -424,6 +493,7 @@ function Studio() {
     running = false,
     runId = savedRunId,
     runMode = mode,
+    metrics?: Run["metrics"],
   ) {
     return f.steps.map((step) => {
       const status = nodeStatus(list, step.id, running);
@@ -433,6 +503,17 @@ function Studio() {
           <summary>
             {step.label}
             <small>{statusLabels[status]}</small>
+            {step.role !== "static" && (
+              <small className="result-model">
+                {metrics?.nodes.findLast((n) => n.nodeId === step.id)?.model ??
+                  (step.modelId
+                    ? (catalog.models.find((p) => p.id === step.modelId)
+                        ?.model ?? "配置已删除")
+                    : runMode === "model"
+                      ? "环境模型"
+                      : "本地演示")}
+              </small>
+            )}
           </summary>
           {e?.text && <pre>{e.text}</pre>}
           {e?.citations?.map((citation, i) => (
@@ -441,7 +522,7 @@ function Studio() {
               {runId && list.at(-1)?.type === "finish" && (
                 <PatchButton
                   runId={runId}
-                  model={runMode === "model"}
+                  model={usesModel(step, runMode)}
                   node={step}
                   index={i}
                   citation={citation}
@@ -471,6 +552,16 @@ function Studio() {
         <ChevronRight size={15} color="#9da4b4" />
         <strong className="title">多角色工作流编排器</strong>
         <div className="spacer" />
+        <button
+          className="model-trigger"
+          aria-label="模型设置"
+          title="模型设置"
+          disabled={locked}
+          onClick={() => setSettings({})}
+        >
+          <Settings2 />
+          <span>模型设置</span>
+        </button>
         <button
           disabled={locked || paging}
           onClick={() => perform(() => showPage([]))}
@@ -556,6 +647,7 @@ function Studio() {
               ...n,
               data: {
                 ...n.data,
+                picker,
                 active: n.id === active,
                 status:
                   matchesCanvas && (busy || tab === "result")
@@ -576,6 +668,10 @@ function Studio() {
               removed.length < nodes.length
             }
             deleteKeyCode={locked ? null : ["Backspace", "Delete"]}
+            onNodeDragStop={(_, n) => {
+              select(n.id);
+              setTab("config");
+            }}
             onNodeClick={(_, n) => {
               select(n.id);
               if (!busy) setTab("config");
@@ -621,11 +717,13 @@ function Studio() {
             <div className="line">
               <h3>{tab === "config" ? "工作流需求" : "本次运行快照"}</h3>
               <span className="pill">
-                {mode === "demo"
-                  ? "演示模式"
-                  : mode === "model"
-                    ? "模型模式"
-                    : "连接中"}
+                {mode === "loading"
+                  ? "连接中"
+                  : mixed
+                    ? "混合模式"
+                    : assigned.length
+                      ? "模型模式"
+                      : "演示模式"}
               </span>
             </div>
             {tab === "config" ? (
@@ -641,8 +739,10 @@ function Studio() {
                 <p>
                   {!hasModelSteps(flow)
                     ? "仅在本地检查选中的 JS/TS 文件，不调用模型。"
-                    : mode === "model"
-                      ? "运行时将向配置的模型发送需求、提示词及上游输出。"
+                    : assigned.length
+                      ? assigned.length +
+                        " 个节点会向模型发送需求、提示词及上游输出。" +
+                        (mixed ? "其余节点使用本地演示。" : "")
                       : selection.files.length
                         ? "本地规则检查，不会调用外部模型。"
                         : "本地固定样例，不会调用外部模型。"}
@@ -692,6 +792,36 @@ function Studio() {
                       </p>
                     ) : (
                       <>
+                        <div className="model-field">
+                          <div className="line">
+                            <span>节点模型</span>
+                            <button
+                              disabled={locked}
+                              onClick={() => setSettings({})}
+                            >
+                              管理模型
+                            </button>
+                          </div>
+                          <ModelPicker step={current} options={picker} />
+                          {flow.steps.some(
+                            (s) =>
+                              s.role !== "static" &&
+                              s.modelId !== current.modelId,
+                          ) && (
+                            <button
+                              className="apply-model"
+                              disabled={locked}
+                              onClick={() => {
+                                assignModel(current.modelId);
+                                say(
+                                  "已应用到全部角色节点。点击保存可保留选择。",
+                                );
+                              }}
+                            >
+                              应用到全部角色节点
+                            </button>
+                          )}
+                        </div>
                         <label>
                           角色提示词
                           <textarea
@@ -749,6 +879,21 @@ function Studio() {
           </div>
         </aside>
       </div>
+      {settings && (
+        <ModelSettings
+          catalog={catalog}
+          steps={flow.steps}
+          target={flow.steps.find((s) => s.id === settings.nodeId)}
+          close={() => setSettings(undefined)}
+          onChange={(next, id) => {
+            setCatalog(next);
+            if (id && settings.nodeId) {
+              picker.choose(settings.nodeId, id);
+              setSettings(undefined);
+            }
+          }}
+        />
+      )}
       {notice && (
         <button className="toast" onClick={() => say("")}>
           {notice}
@@ -794,7 +939,7 @@ function Studio() {
                         {r.checkpoint.files.map((f) => f.path).join("、")}
                       </p>
                     )}
-                    {mode !== r.mode ? (
+                    {defaultModeChanged(r, mode) ? (
                       <p>请先恢复原运行模式。</p>
                     ) : (
                       <button
@@ -818,9 +963,21 @@ function Studio() {
                       ` · 已报告 token ${r.metrics.inputTokens} 入 / ${r.metrics.outputTokens} 出`}
                     {r.metrics.estimatedUsd !== undefined &&
                       ` · 估算 USD ${r.metrics.estimatedUsd.toFixed(6)}`}
+                    {r.metrics.estimatedUsd !== undefined &&
+                      r.metrics.nodes.some(
+                        (n) => n.requests && n.estimatedUsd === undefined,
+                      ) &&
+                      "（仅含已计价节点）"}
                   </p>
                 )}
-                {results(r.flow, currentEvents(r.events), false, r.id, r.mode)}
+                {results(
+                  r.flow,
+                  currentEvents(r.events),
+                  false,
+                  r.id,
+                  r.defaultMode ?? r.mode,
+                  r.metrics,
+                )}
               </details>
             ))}
             {(history.cursors.length > 0 || history.next) && (

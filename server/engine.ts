@@ -81,6 +81,7 @@ export function modelAgent(
       if (!repository) throw Error("静态检查需要先选择审查文件");
       return staticReview(repository, step.id);
     }
+    if (metrics) metrics.model = env.OPENAI_MODEL || "gpt-4.1-mini";
     const system =
       "你是软件研发团队的" +
       step.label +
@@ -123,7 +124,7 @@ export function modelCompletion(env: NodeJS.ProcessEnv) {
         baseURL: env.OPENAI_BASE_URL || undefined,
         fetch: async (input, init) => {
           if (metrics) metrics.requests++;
-          const response = await fetch(input, init);
+          const response = await fetch(input, { ...init, redirect: "error" });
           if (metrics && response.ok) {
             // LangChain normalizes missing usage to zero.
             const json: unknown = await response

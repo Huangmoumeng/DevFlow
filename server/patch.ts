@@ -14,7 +14,7 @@ import {
   type Citation,
   type Source,
 } from "../shared/repository.ts";
-import type { Run } from "../shared/flow.ts";
+import { usesModel, type Run } from "../shared/flow.ts";
 import { modelCompletion } from "./engine.ts";
 
 export class PatchError extends Error {
@@ -144,7 +144,8 @@ export async function proposePatch(
       { ...target, replacement: input.replacement },
       "manual",
     );
-  if (run.mode === "demo")
+  const step = run.flow.steps.find((s) => s.id === input.nodeId);
+  if (!step || !usesModel(step, run.defaultMode ?? run.mode))
     return verifyPatch(
       source,
       target,

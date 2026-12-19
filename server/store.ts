@@ -2,6 +2,7 @@ import { mkdirSync } from "node:fs";
 import { join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { z } from "zod";
+import { modelStore } from "./models.ts";
 import {
   example,
   pageSize,
@@ -37,7 +38,7 @@ export function openStore(folder: string) {
   try {
     owner.exec("BEGIN EXCLUSIVE");
     db = new DatabaseSync(join(folder, "devflow.sqlite"));
-    return { ...prepareStore(db), close };
+    return { ...prepareStore(db), models: modelStore(db, folder), close };
   } catch (error) {
     close();
     throw error;

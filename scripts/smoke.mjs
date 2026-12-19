@@ -49,6 +49,71 @@ try {
   await page.waitForTimeout(450);
   if (process.env.SCREENSHOT)
     await page.screenshot({ path: process.env.SCREENSHOT });
+  // Exercise the settings dialog and inline controls without calling any provider.
+  await page.getByRole("button", { name: "模型设置", exact: true }).click();
+  const settings = page.getByRole("dialog", { name: "模型设置" });
+  await settings.getByLabel("显示名称").fill("审查模型");
+  await settings.getByLabel("模型 ID").fill("local-review");
+  await settings.getByLabel(/接口地址/).fill("http://127.0.0.1:12345/v1");
+  await settings.getByLabel("API Key").fill("only-for-smoke");
+  await settings.getByText("费用估算 · 可选").click();
+  await settings.getByLabel("输入单价").fill("2");
+  await settings.getByLabel("输出单价").fill("5");
+  await settings.getByRole("button", { name: "保存模型" }).click();
+  await settings.getByText("已添加，可在节点下方选择").waitFor();
+  assert.equal(await settings.getByLabel("API Key").inputValue(), "");
+  if (process.env.MODEL_SCREENSHOT)
+    await page.screenshot({ path: process.env.MODEL_SCREENSHOT });
+  await settings.getByLabel("关闭模型设置").click();
+  const reviewCard = page.locator(".card").filter({ hasText: "交叉审查" });
+  const beforeDrag = await reviewCard.locator("strong").boundingBox();
+  assert.ok(beforeDrag);
+  await page.mouse.move(beforeDrag.x + 8, beforeDrag.y + 8);
+  await page.mouse.down();
+  await page.mouse.move(beforeDrag.x + 55, beforeDrag.y + 8, { steps: 10 });
+  await page.mouse.up();
+  assert.equal(await page.getByLabel("节点名称").inputValue(), "交叉审查");
+  assert.ok(
+    (await reviewCard.locator("strong").boundingBox()).x > beforeDrag.x + 20,
+  );
+  const inline = page.getByLabel("交叉审查的模型");
+  await inline.selectOption({ label: "审查模型" });
+  const profileId = await inline.inputValue();
+  assert.ok(profileId);
+  assert.equal(await page.getByLabel("节点模型").inputValue(), profileId);
+  await page.getByText("混合模式").waitFor();
+  await page.getByLabel("节点模型").selectOption("");
+  assert.equal(await inline.inputValue(), "");
+  await page.getByLabel("节点模型").selectOption(profileId);
+  assert.equal(await inline.inputValue(), profileId);
+  await page.getByText("保存", { exact: true }).click();
+  await page.getByText("工作流已保存").waitFor();
+  await page.reload();
+  await page.getByText("混合模式").waitFor();
+  assert.equal(await inline.inputValue(), profileId);
+  assert.equal(await page.getByLabel("需求分析的模型").inputValue(), "");
+  await page.getByText("应用到全部角色节点").click();
+  assert.equal(await inline.inputValue(), "");
+  await page.getByText("保存", { exact: true }).click();
+  await page.getByText("工作流已保存").waitFor();
+  await page.getByLabel("模型设置", { exact: true }).click();
+  page.once("dialog", (d) => d.accept());
+  await settings.getByRole("button", { name: "删除模型" }).click();
+  await settings.getByText("已删除模型").waitFor();
+  await settings.getByLabel("关闭模型设置").click();
+  await inline.selectOption("add");
+  await settings.getByLabel("显示名称").fill("临时配置");
+  await settings.getByLabel("模型 ID").fill("local-second");
+  await settings.getByLabel(/接口地址/).fill("http://localhost:12345/v1");
+  await settings.getByLabel("API Key").fill("only-for-smoke");
+  await settings
+    .getByRole("button", { name: "保存并用于「交叉审查」" })
+    .click();
+  await settings.waitFor({ state: "hidden" });
+  assert.equal(await inline.locator("option:checked").innerText(), "临时配置");
+  await page.reload();
+  await page.getByText("演示模式").waitFor();
+  await page.waitForTimeout(450);
   async function connect(source, target) {
     const handle = (id, type) =>
       page.locator(`.react-flow__handle.${type}[data-nodeid="${id}"]`);
@@ -355,6 +420,7 @@ try {
   await page.getByText("配置", { exact: true }).click();
   await page.getByRole("button", { name: "静态检查", exact: true }).click();
   await page.getByText("静态检查已连接到「交叉审查」").waitFor();
+  assert.equal(await page.getByLabel("静态检查的模型").count(), 0);
   await writeFile(file, "// check line numbers\nconst failed = n === NaN;\n");
   await picker.setInputFiles(repo);
   await page.getByRole("checkbox", { name: "src/example.ts" }).click();
@@ -413,7 +479,7 @@ try {
   assert.equal(requests, 1);
   assert.deepEqual(errors, []);
   console.log(
-    "PASS · connections, edit, persistence, execution, pagination, failed save, interrupted nodes, SSE reattach, cancel, manual resume, read-only review, static analysis, source verification, model consent, patch approval and Git validation",
+    "PASS · model settings, per-node selection, connections, edit, persistence, execution, pagination, failed save, interrupted nodes, SSE reattach, cancel, manual resume, read-only review, static analysis, source verification, model consent, patch approval and Git validation",
   );
 } finally {
   await browser?.close();

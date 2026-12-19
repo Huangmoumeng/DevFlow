@@ -2,6 +2,11 @@ import type { Review } from "../shared/repository";
 import { verifiedPatchSchema, type PatchRequest } from "../shared/patch";
 import { z } from "zod";
 import {
+  catalogSchema,
+  type ModelUpdate,
+  type NewModel,
+} from "../shared/models";
+import {
   cursorSchema,
   draftSchema,
   errorSchema,
@@ -25,11 +30,17 @@ async function json<T>(res: Response, schema: z.ZodType<T>) {
 async function request(
   path: string,
   method = "GET",
-  body?: ((Flow | { attempt: number }) & { review?: Review }) | PatchRequest,
+  body?:
+    | ((Flow | { attempt: number }) & { review?: Review })
+    | PatchRequest
+    | ModelUpdate
+    | NewModel
+    | Record<string, never>,
   signal?: AbortSignal,
 ) {
   const res = await fetch("/api/" + path, {
     method,
+    redirect: "error",
     signal,
     headers: { "Content-Type": "application/json" },
     body: JSON.stringify(body),
@@ -49,6 +60,18 @@ export async function requestPatch(
 }
 export async function getDraft() {
   return json(await request("flow"), draftSchema);
+}
+export async function getModels() {
+  return json(await request("models"), catalogSchema);
+}
+export async function createModel(input: NewModel) {
+  return json(await request("models", "POST", input), catalogSchema);
+}
+export async function updateModel(id: string, input: ModelUpdate) {
+  return json(await request("models/" + id, "PUT", input), catalogSchema);
+}
+export async function deleteModel(id: string) {
+  return json(await request("models/" + id, "DELETE", {}), catalogSchema);
 }
 export async function saveDraft(flow: Flow) {
   return json(await request("flow", "PUT", flow), savedSchema);

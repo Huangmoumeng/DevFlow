@@ -4,6 +4,7 @@ const duration = z.number().nonnegative();
 const count = z.number().int().nonnegative();
 export const nodeMetricSchema = z.object({
   nodeId: z.string(),
+  model: z.string().optional(),
   durationMs: duration,
   requests: count,
   usage: z.object({ input: count, output: count }).optional(),

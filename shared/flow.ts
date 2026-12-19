@@ -11,6 +11,7 @@ export const flowSchema = z.object({
       z.object({
         id,
         role: z.enum(["plan", "web", "api", "review", "custom", "static"]),
+        modelId: z.uuid().optional(),
         label: z.string().trim().min(1).max(32),
         prompt: z.string().trim().min(1).max(3000),
         position: z.object({ x: z.number(), y: z.number() }),
@@ -32,6 +33,20 @@ export const staticStep: Step = {
 
 export function hasModelSteps(flow: Flow) {
   return flow.steps.some((step) => step.role !== "static");
+}
+
+export function executionMode(flow: Flow, defaultMode: "demo" | "model") {
+  return flow.steps.some((s) => s.modelId) ? "model" : defaultMode;
+}
+
+export function usesModel(step: Step, defaultMode: string) {
+  return step.role !== "static" && (!!step.modelId || defaultMode === "model");
+}
+export function defaultModeChanged(run: Run, current: string) {
+  return (
+    (run.defaultMode ?? run.mode) !== current &&
+    run.flow.steps.some((s) => s.role !== "static" && !s.modelId)
+  );
 }
 export const runEventSchema = z
   .object({
@@ -112,6 +127,7 @@ export const progressSchema = z
     created: z.number().int().nonnegative(),
     flow: validFlowSchema,
     mode,
+    defaultMode: mode.optional(),
     events: z.array(runEventSchema),
     metrics: runMetricsSchema.optional(),
     checkpoint: z
@@ -201,6 +217,7 @@ export const example: Flow = {
 
 export function validateGraph(flow: Flow) {
   const checks = flow.steps.filter((step) => step.role === "static");
+  if (checks.some((step) => step.modelId)) throw Error("静态检查不使用模型");
   if (checks.length > 1) throw Error("最多添加一个静态检查节点");
   if (checks.length && flow.links.some((link) => link.target === checks[0].id))
     throw Error("静态检查只读取所选文件，不能连接上游节点");

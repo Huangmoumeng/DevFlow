@@ -20,6 +20,7 @@ import {
 } from "../shared/flow.ts";
 import { createApp } from "./app.ts";
 import { verifiedPatchSchema } from "../shared/patch.ts";
+import { catalogSchema } from "../shared/models.ts";
 
 const flow = { task: "API test", steps: [example.steps[0]], links: [] };
 
@@ -160,6 +161,274 @@ function reply(
     }),
   );
 }
+
+test("configured models persist separately, route parallel steps and isolate keys and costs", async (t) => {
+  const api = await setup(t);
+  const calls: string[] = [];
+  const endpoints = await Promise.all(
+    ["alpha", "beta"].map((model) =>
+      listen(async (req, res) => {
+        let raw = "";
+        for await (const chunk of req) raw += chunk;
+        calls.push(
+          [
+            model,
+            req.url,
+            JSON.parse(raw).model,
+            req.headers.authorization,
+          ].join(" "),
+        );
+        res.setHeader("Content-Type", "application/json");
+        res.end(
+          JSON.stringify({
+            id: "local",
+            object: "chat.completion",
+            model,
+            created: 1,
+            choices: [
+              {
+                index: 0,
+                message: { role: "assistant", content: "result " + model },
+                finish_reason: "stop",
+              },
+            ],
+            usage: {
+              prompt_tokens: 100,
+              completion_tokens: 50,
+              total_tokens: 150,
+            },
+          }),
+        );
+      }),
+    ),
+  );
+  t.after(async () => {
+    for (const endpoint of endpoints) await endpoint.stop();
+  });
+  for (const [i, model] of ["alpha", "beta"].entries()) {
+    const response = await api.request("models", "POST", {
+      name: model,
+      model,
+      apiKey: "private-" + model,
+      baseUrl: endpoints[i].url + "/v1/",
+      inputRate: i + 1,
+      outputRate: 2,
+    });
+    assert.equal(response.status, 201);
+    assert.doesNotMatch(await response.text(), /private-|apiKey/);
+  }
+  const catalog = async () =>
+    catalogSchema.parse(await (await api.request("models")).json()).models;
+  const profiles = await catalog();
+  const steps = example.steps
+    .slice(0, 2)
+    .map((step, i) => ({ ...step, modelId: profiles[i].id }));
+  const job = { ...flow, steps };
+  const path = "models/" + profiles[0].id;
+  assert.equal((await api.request("flow", "PUT", job)).status, 200);
+  await assertApiError(await api.request(path, "DELETE", {}), 409);
+  await assertApiError(
+    await api.request(path, "PUT", {
+      name: "other",
+      baseUrl: endpoints[1].url,
+    }),
+    400,
+  );
+  assert.equal(
+    (
+      await api.request(path, "PUT", {
+        name: "renamed",
+        inputRate: 1,
+        outputRate: 2,
+      })
+    ).status,
+    200,
+  );
+  await api.restart();
+  assert.equal((await catalog())[0].name, "renamed");
+  assert.deepEqual((await api.draft()).flow, job);
+  const events = await savedEvents(await api.request("runs", "POST", job));
+  assert.deepEqual(calls.sort(), [
+    "alpha /v1/chat/completions alpha Bearer private-alpha",
+    "beta /v1/chat/completions beta Bearer private-beta",
+  ]);
+  const [record] = await api.history();
+  assert.equal(record.mode, "model");
+  assert.equal(record.defaultMode, "demo");
+  assert.deepEqual(record.metrics!.nodes.map((n) => n.model).sort(), [
+    "alpha",
+    "beta",
+  ]);
+  assert.equal(record.metrics!.estimatedUsd, 0.0005);
+  assert.doesNotMatch(
+    JSON.stringify([events, record, await api.draft()]),
+    /private-|apiKey|baseUrl/,
+  );
+  const db = new DatabaseSync(api.database);
+  try {
+    for (const row of db.prepare("SELECT profile,secret FROM models").all()) {
+      assert.doesNotMatch(String(row.profile), /private-|apiKey/);
+      assert.ok(!Buffer.from(row.secret as Uint8Array).includes("private-"));
+    }
+  } finally {
+    db.close();
+  }
+  await api.request("flow", "PUT", flow);
+  assert.equal((await api.request(path, "DELETE", {})).status, 200);
+  await assertApiError(await api.request("runs", "POST", job), 409);
+  await assertApiError(await api.request("flow", "PUT", job), 409);
+  assert.equal(calls.length, 2);
+});
+
+test("model profiles reject unsafe addresses, invalid settings, duplicates and static bindings", async (t) => {
+  const api = await setup(t);
+  const profile = {
+    name: "test",
+    model: "foo",
+    apiKey: "private-test",
+    baseUrl: "https://example.com/v1",
+  };
+  for (const baseUrl of [
+    "http://example.com/v1",
+    "file:///tmp/a",
+    "https://user:pass@example.com",
+    "https://example.com/?key=x",
+    "https://example.com/#key",
+  ]) {
+    await assertApiError(
+      await api.request("models", "POST", { ...profile, baseUrl }),
+      400,
+    );
+  }
+  for (const patch of [
+    { apiKey: " " },
+    { model: "" },
+    { inputRate: -1 },
+    { id: crypto.randomUUID() },
+  ])
+    await assertApiError(
+      await api.request("models", "POST", { ...profile, ...patch }),
+      400,
+    );
+  await assertApiError(
+    await api.request("models", "POST", profile, {
+      "Sec-Fetch-Site": "cross-site",
+    }),
+    403,
+  );
+  const result = await api.request("models", "POST", profile);
+  const {
+    models: [{ id }],
+  } = catalogSchema.parse(await result.json());
+  await assertApiError(await api.request("models", "POST", profile), 409);
+  await assertApiError(
+    await api.request("flow", "PUT", {
+      ...flow,
+      steps: [{ ...staticStep, modelId: id }],
+    }),
+    400,
+  );
+});
+
+test("mixed review confirms source sharing, resumes with rotated credentials and routes patch to original profile", async (t) => {
+  const logs = captureFailures(t);
+  const api = await setup(t);
+  const calls: string[] = [];
+  const model = await listen(async (req, res) => {
+    calls.push(String(req.headers.authorization));
+    let body = "";
+    for await (const part of req) body += part;
+    const input = JSON.parse(JSON.parse(body).messages.at(-1).content);
+    if (calls.length === 1) return reply(res, "bad");
+    reply(
+      res,
+      JSON.stringify(
+        input.target
+          ? { ...input.target, replacement: "const n = 2;" }
+          : { findings: [{ file: 1, start: 1, end: 1, note: "ok" }] },
+      ),
+    );
+  });
+  t.after(model.stop);
+  const profile = {
+    name: "configured",
+    model: "sample",
+    apiKey: "private-old",
+    baseUrl: model.url + "/v1",
+  };
+  const {
+    models: [{ id }],
+  } = catalogSchema.parse(
+    await (await api.request("models", "POST", profile)).json(),
+  );
+  const review = {
+    files: [{ path: "demo.ts", text: "const n = 1;" }],
+    allowModel: true,
+  };
+  const job = {
+    ...flow,
+    steps: [example.steps[0], { ...example.steps[1], modelId: id }],
+    links: [example.links[0]],
+    review,
+  };
+  await assertApiError(
+    await api.request("runs", "POST", {
+      ...job,
+      review: { ...review, allowModel: false },
+    }),
+    403,
+  );
+  const { terminal } = await readRun(await api.request("runs", "POST", job));
+  assert.equal(terminal.type, "failed");
+  assert.equal(
+    (
+      await api.request("models/" + id, "PUT", {
+        name: "rotated",
+        apiKey: "private-new",
+      })
+    ).status,
+    200,
+  );
+  await api.restart();
+  const route = "runs/" + terminal.runId;
+  await assertApiError(
+    await api.request(route + "/resume", "POST", {
+      review: { ...review, allowModel: false },
+    }),
+    403,
+  );
+  const resumed = await savedEvents(
+    await api.request(route + "/resume", "POST", { review }),
+  );
+  assert.deepEqual(
+    resumed.map((e) => e.id),
+    ["n2", "n2", undefined],
+  );
+  const patch = {
+    kind: "suggest",
+    source: review.files[0],
+    nodeId: "n2",
+    citationIndex: 0,
+    allowModel: true,
+  };
+  await assertApiError(
+    await api.request(route + "/patch", "POST", {
+      ...patch,
+      allowModel: false,
+    }),
+    403,
+  );
+  assert.equal(
+    (await api.request(route + "/patch", "POST", patch)).status,
+    200,
+  );
+  assert.deepEqual(calls, [
+    "Bearer private-old",
+    "Bearer private-new",
+    "Bearer private-new",
+  ]);
+  assert.doesNotMatch(JSON.stringify([logs, await api.history()]), /private-/);
+});
 
 test("400 rejects invalid drafts and runs without overwriting data", async (t) => {
   const api = await setup(t);

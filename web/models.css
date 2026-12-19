@@ -1,0 +1,239 @@
+.card.with-model {
+  position: relative;
+  height: 112px;
+  padding: 14px 16px 54px;
+}
+.model-select {
+  position: relative;
+  color: #66708b;
+  font-size: 13px;
+  min-width: 0;
+}
+.model-select select {
+  display: block;
+  appearance: none;
+  width: 100%;
+  background: #fbfcfe;
+  border: 1px solid #dce1ee;
+  font: inherit;
+  color: #303952;
+  padding: 10px 30px;
+  border-radius: 8px;
+  text-overflow: ellipsis;
+  cursor: pointer;
+}
+.model-select svg {
+  position: absolute;
+  top: 50%;
+  transform: translateY(-50%);
+  pointer-events: none;
+}
+.model-select svg:first-child {
+  left: 10px;
+}
+.model-select svg:last-child {
+  right: 10px;
+}
+.model-select.compact {
+  position: absolute;
+  bottom: 13px;
+  left: 15px;
+  right: 15px;
+  font-size: 12px;
+}
+.model-select.compact select {
+  padding-block: 6px;
+  background: #f6f7fb;
+  border-color: transparent;
+}
+.model-select select:hover:not(:disabled),
+.model-select select:focus-visible {
+  border-color: #a69fff;
+  background: #f5f4ff;
+  outline: none;
+}
+.model-select select:disabled {
+  cursor: default;
+  opacity: 0.75;
+}
+.model-field {
+  margin-top: 14px;
+  font-size: 13px;
+}
+.model-field .line {
+  margin-bottom: 6px;
+}
+.model-field button {
+  color: var(--accent);
+  padding: 4px 0;
+  font-size: 12px;
+  border: none;
+}
+.model-field .apply-model {
+  margin-top: 6px;
+}
+.model-dialog {
+  padding: 0;
+  color: inherit;
+  width: min(740px, 94vw);
+  max-height: 90dvh;
+  border: 1px solid #e2e6f0;
+  border-radius: 18px;
+  box-shadow: 0 20px 100px #14163330;
+}
+.model-dialog::backdrop {
+  background: #19203b55;
+}
+.model-heading,
+.model-footer {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+}
+.model-heading {
+  padding: 15px 22px;
+  border-bottom: 1px solid var(--border);
+}
+.model-heading > svg {
+  color: var(--accent);
+}
+.model-heading button {
+  margin-left: auto;
+  border: 0;
+  padding: 6px;
+}
+.model-layout {
+  display: grid;
+  grid-template-columns: 208px minmax(0, 1fr);
+}
+.model-layout nav {
+  display: flex;
+  flex-direction: column;
+  padding: 16px 12px;
+  gap: 6px;
+  background: #f7f9fc;
+  border-right: 1px solid var(--border);
+  max-height: 76dvh;
+  overflow: auto;
+}
+.model-layout nav button {
+  justify-content: flex-start;
+  background: transparent;
+  border: 1px solid transparent;
+  text-align: left;
+  color: #515b73;
+}
+.model-layout nav button:hover {
+  background: white;
+}
+.model-layout nav button.active {
+  background: #ecebff;
+  color: var(--accent);
+  border-color: #dedbff;
+}
+.model-layout nav button svg {
+  flex-shrink: 0;
+}
+.model-layout nav span,
+.model-layout nav small {
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.model-layout nav p {
+  margin: auto 8px 0;
+  padding-top: 22px;
+  overflow-wrap: anywhere;
+}
+.model-layout form {
+  padding: 24px;
+  min-width: 0;
+}
+.model-layout fieldset {
+  border: 0;
+  margin: 0;
+  padding: 0;
+  min-width: 0;
+}
+.model-layout input:disabled {
+  color: #758098;
+  background: #f1f3f8;
+}
+.model-layout label {
+  margin: 10px 0;
+}
+.model-layout p {
+  margin: 6px 0 10px;
+  color: #606c84;
+}
+.model-layout p[role="alert"] {
+  color: #b42339;
+}
+.model-layout p[role="status"] {
+  color: #088365;
+}
+.model-pair {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 12px;
+}
+.model-layout .rates {
+  margin-top: 16px;
+  font-size: 13px;
+}
+.model-footer {
+  border-top: 1px solid var(--border);
+  padding-top: 16px;
+}
+.model-footer button:first-child:not(.primary) {
+  color: #b42339;
+}
+.model-footer .primary {
+  margin-left: auto;
+  white-space: normal;
+  overflow-wrap: anywhere;
+}
+@media (max-width: 950px) {
+  .model-trigger span {
+    display: none;
+  }
+  header .model-trigger svg {
+    display: block;
+  }
+}
+@media (max-width: 640px) {
+  .model-layout {
+    display: block;
+  }
+  .model-layout nav {
+    flex-direction: row;
+    border: 0;
+    border-bottom: 1px solid var(--border);
+    padding: 8px;
+  }
+  .model-layout nav button {
+    max-width: 170px;
+    flex-shrink: 0;
+  }
+  .model-layout nav p {
+    display: none;
+  }
+  .model-layout form {
+    padding: 16px;
+  }
+  .model-heading {
+    padding: 10px 16px;
+  }
+}
+@media (max-width: 400px) {
+  header {
+    gap: 4px;
+    padding-inline: 6px;
+  }
+  header button,
+  header .primary {
+    padding-inline: 6px;
+  }
+  header .brand {
+    display: none;
+  }
+}
