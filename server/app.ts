@@ -4,6 +4,7 @@ import { PatchError, proposePatch } from "./patch.ts";
 import { indexSources, type Repository } from "./repository.ts";
 import express, { type ErrorRequestHandler, type Response } from "express";
 import { openStore } from "./store.ts";
+import { compatible, manifestHash } from "./checkpoints.ts";
 import { modelsRouter } from "./models.ts";
 import {
   acknowledgement,
@@ -25,6 +26,10 @@ import {
   usesModel,
   type Flow,
   resumeSchema,
+  forkSchema,
+  forkPrefix,
+  approvalSchema,
+  pendingApproval,
   canResume,
   cancelSchema,
   cursorSchema,
@@ -256,49 +261,139 @@ export function createApp(env: NodeJS.ProcessEnv = process.env) {
     return streamRun(res, run, repository);
   });
 
-  app.post("/api/runs/:id/resume", async (req, res) => {
+  app.post("/api/runs/:id/fork", (req, res) => {
     if (active) return res.status(409).json({ error: "已有工作流在运行" });
     const id = cursorSchema.safeParse(req.params.id);
-    const input = resumeSchema.safeParse(req.body ?? {});
+    const input = forkSchema.safeParse(req.body);
     if (!id.success || !input.success)
-      return res.status(400).json({ error: "续跑参数无效，请使用原运行记录" });
-    const run = store.loadRun(id.data);
-    if (unsaved?.run.id === id.data) unsaved = undefined;
-    if (!run) return res.status(404).json({ error: "运行记录不存在" });
-    const { attempt, review } = input.data;
+      return res.status(400).json({ error: "请指定检查点版本和事件序号" });
+    const original = store.readRun(id.data);
+    if (!original) return res.status(404).json({ error: "运行记录不存在" });
+    const { revision, seq, review } = input.data;
+    const index = original.checkpoint?.index;
+    const events = forkPrefix(original, seq);
     if (
-      !canResume(run) ||
-      !run.checkpoint ||
-      (attempt !== undefined && attempt !== run.checkpoint.attempt)
+      !events ||
+      !index ||
+      index.revision !== revision ||
+      !compatible(original)
     )
       return res
         .status(409)
-        .json({ error: "记录已更新或无法续跑，请刷新历史" });
-    if (defaultModeChanged(run, mode))
-      return res.status(409).json({ error: "请恢复原运行模式后续跑" });
-    if (missingProfile(run.flow, run.events))
+        .json({
+          error: "版本已更新或不可复用，请选择首次人工审批前的节点结果",
+        });
+    if (defaultModeChanged(original, mode))
+      return res
+        .status(409)
+        .json({ error: "请恢复原运行模式后再从该版本运行" });
+    if (missingProfile(original.flow, events))
       return res.status(409).json(missing);
     const repository = review && indexSources(review.files);
-    const files = run.checkpoint.files;
-    if (
-      files?.length !== repository?.length ||
-      files?.some(
-        ({ path, digest }, i) =>
-          path !== repository?.[i].path || digest !== repository[i].digest,
-      )
-    )
+    const files = repository?.map(({ path, digest }) => ({ path, digest }));
+    if (manifestHash(files) !== index.sourceHash)
       return res
         .status(409)
-        .json({ error: "请重新选择与原审查路径、内容和顺序一致的文件" });
+        .json({ error: "请按原顺序选择相同版本的审查文件" });
     if (
-      run.flow.steps.some((s) => usesModel(s, mode)) &&
       review &&
-      !review.allowModel
+      !review.allowModel &&
+      original.flow.steps.some((s) => usesModel(s, mode))
     )
       return res.status(403).json({ error: "请重新确认向模型发送审查文件" });
-    run.checkpoint.attempt++;
+    const run: Run = {
+      id: crypto.randomUUID(),
+      created: Date.now(),
+      flow: original.flow,
+      mode: original.mode,
+      defaultMode: original.defaultMode,
+      events,
+      checkpoint: { attempt: 1, base: { runId: original.id, seq }, files },
+    };
     return streamRun(res, run, repository);
   });
+  app.post(
+    ["/api/runs/:id/resume", "/api/runs/:id/approval"],
+    async (req, res) => {
+      if (active) return res.status(409).json({ error: "已有工作流在运行" });
+      const id = cursorSchema.safeParse(req.params.id);
+      const deciding = /\/approval\/?$/i.test(req.path);
+      const approval = deciding
+        ? approvalSchema.safeParse(req.body)
+        : undefined;
+      const input = approval ?? resumeSchema.safeParse(req.body ?? {});
+      if (!id.success || !input.success)
+        return res.status(400).json({
+          error: deciding
+            ? "审批参数无效，拒绝时请填写原因"
+            : "续跑参数无效，请使用原运行记录",
+        });
+      const run = store.loadRun(id.data);
+      if (unsaved?.run.id === id.data) unsaved = undefined;
+      if (!run) return res.status(404).json({ error: "运行记录不存在" });
+      const { attempt, review, revision } = input.data;
+      const decision = approval?.data;
+      const pending = pendingApproval(run);
+      if (
+        (decision ? pending?.id !== decision.nodeId : !canResume(run)) ||
+        !run.checkpoint ||
+        (revision !== undefined &&
+          revision !== run.checkpoint.index?.revision) ||
+        (attempt !== undefined && attempt !== run.checkpoint.attempt)
+      )
+        return res
+          .status(409)
+          .json({ error: "记录已更新或无法续跑，请刷新历史" });
+      if (!compatible(run))
+        return res.status(409).json({
+          error: "检查点版本与运行快照不一致，已阻止复用，请重新运行",
+        });
+      if (decision) {
+        const { nodeId, choice, comment } = decision;
+        run.events.push({
+          type: "done",
+          id: nodeId,
+          approval: { choice, comment, at: Date.now() },
+          text:
+            (choice === "approve" ? "审批通过" : "审批拒绝") +
+            (comment ? " · " + comment : ""),
+        });
+        if (choice === "reject") {
+          // No model or source is needed to decline. Persist the decision and
+          // the terminal event atomically before acknowledging this attempt.
+          run.checkpoint.attempt++;
+          delete run.checkpoint.files;
+          run.events.push({ type: "finish" });
+          store.saveRun(run);
+          return new RunStream(run).subscribe(res);
+        }
+      }
+      if (defaultModeChanged(run, mode))
+        return res.status(409).json({ error: "请恢复原运行模式后续跑" });
+      if (missingProfile(run.flow, run.events))
+        return res.status(409).json(missing);
+      const repository = review && indexSources(review.files);
+      const files = run.checkpoint.files;
+      if (
+        files?.length !== repository?.length ||
+        files?.some(
+          ({ path, digest }, i) =>
+            path !== repository?.[i].path || digest !== repository[i].digest,
+        )
+      )
+        return res
+          .status(409)
+          .json({ error: "请重新选择与原审查路径、内容和顺序一致的文件" });
+      if (
+        run.flow.steps.some((s) => usesModel(s, mode)) &&
+        review &&
+        !review.allowModel
+      )
+        return res.status(403).json({ error: "请重新确认向模型发送审查文件" });
+      run.checkpoint.attempt++;
+      return streamRun(res, run, repository);
+    },
+  );
 
   function streamRun(res: Response, run: Run, repository?: Repository) {
     store.checkpoint(run);
@@ -411,7 +506,8 @@ export function createApp(env: NodeJS.ProcessEnv = process.env) {
       clearTimeout(timer);
     }
     run.metrics = measure();
-    if (!executionError && run.checkpoint) delete run.checkpoint.files;
+    if (run.events.at(-1)?.type === "finish" && run.checkpoint)
+      delete run.checkpoint.files;
 
     let terminal: RunTerminal;
     try {

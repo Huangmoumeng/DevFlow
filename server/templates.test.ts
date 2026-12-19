@@ -34,24 +34,45 @@ test("all workflow templates form valid graphs and pass direct upstream results"
   for (const { flow } of templates) {
     const parsed = validFlowSchema.parse(flow);
     const seen = new Set<string>();
-    await execute(
-      parsed,
-      async (step, task, upstream) => {
-        const parents = flow.links
-          .filter((link) => link.target === step.id)
-          .map((link) => link.source);
-        assert.deepEqual(Object.keys(upstream).sort(), parents.sort());
-        assert.equal(task, flow.task);
-        seen.add(step.id);
-        if (step.format)
-          return JSON.stringify({ summary: "test", items: ["item"] });
-        if (step.role === "condition")
-          return JSON.stringify({ passed: true, feedback: "ok" });
-        return step.id;
-      },
-      () => {},
-      new AbortController().signal,
-    );
+    const history: import("../shared/flow.ts").RunEvent[] = [];
+    async function attempt() {
+      await execute(
+        parsed,
+        async (step, task, upstream) => {
+          const parents = flow.links
+            .filter((link) => link.target === step.id)
+            .map((link) => link.source);
+          assert.deepEqual(Object.keys(upstream).sort(), parents.sort());
+          assert.equal(task, flow.task);
+          assert.notEqual(step.role, "approval");
+          assert.equal(seen.has(step.id), false);
+          seen.add(step.id);
+          if (step.format)
+            return JSON.stringify({ summary: "test", items: ["item"] });
+          if (step.role === "condition")
+            return JSON.stringify({ passed: true, feedback: "ok" });
+          return step.id;
+        },
+        (event) => history.push(event),
+        new AbortController().signal,
+        undefined,
+        history.slice(),
+      );
+    }
+    await attempt();
+    for (const approval of flow.steps.filter((s) => s.role === "approval")) {
+      assert.equal(history.at(-1)?.type, "pause");
+      assert.equal(history.at(-1)?.id, approval.id);
+      history.push({
+        type: "done",
+        id: approval.id,
+        text: "approved",
+        approval: { choice: "approve", comment: "", at: 1 },
+      });
+      seen.add(approval.id);
+      await attempt();
+    }
+    assert.equal(history.at(-1)?.type, "finish");
     assert.equal(
       seen.size,
       flow.steps.length - flow.links.filter((e) => e.branch === "fail").length,

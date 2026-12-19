@@ -47,6 +47,26 @@ function stream(t: TestContext, events: RunStreamEvent[], close = true) {
   });
 }
 
+test("client requires durable pause acknowledgement before enabling approval", async (t) => {
+  stream(
+    t,
+    [
+      { type: "pause", id: "n1" },
+      { type: "paused", runId: saved.runId },
+    ],
+    false,
+  );
+  const events: RunEvent[] = [];
+  await runFlow(example, (e) => events.push(e));
+  assert.deepEqual(events, [{ type: "pause", id: "n1" }]);
+});
+test("client rejects a paused acknowledgement after finish", async (t) => {
+  stream(t, [finish, { type: "paused", runId: saved.runId }]);
+  await assert.rejects(
+    runFlow(example, () => {}),
+    /无法确认/,
+  );
+});
 test("client reconnects with the last contiguous sequence and discards duplicates and partial frames", async (t) => {
   const start = { type: "start", id: "n1" } as const;
   const done = { type: "done", id: "n1", text: "已完成" } as const;

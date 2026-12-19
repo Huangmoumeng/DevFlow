@@ -21,10 +21,252 @@ import {
 import { createApp } from "./app.ts";
 import { verifiedPatchSchema } from "../shared/patch.ts";
 import { catalogSchema } from "../shared/models.ts";
-import { feedbackFlow } from "../shared/templates.ts";
+import { feedbackFlow, templates } from "../shared/templates.ts";
 import type { AgentContext } from "./runtime.ts";
 
 const flow = { task: "API test", steps: [example.steps[0]], links: [] };
+
+const approvalFlow = templates.find((t) => t.name === "需求与验收")!.flow;
+test("fork at a historical version reuses only the prefix, never copies approvals or overwrites the original", async (t) => {
+  let calls = 0;
+  const api = await setup(t, (req, res) => {
+    req.resume();
+    calls++;
+    reply(res, JSON.stringify({ summary: "a", items: ["b"] }));
+  });
+  await readRun(await api.request("runs", "POST", approvalFlow));
+  const [waiting] = await api.history();
+  const route = "runs/" + waiting.id;
+  await savedEvents(
+    await api.request(route + "/approval", "POST", approve(waiting)),
+  );
+  const [original] = await api.history();
+  const index = original.checkpoint!.index!;
+  const fork = (seq: number, revision = index.revision) =>
+    api.request(route + "/fork", "POST", { revision, seq });
+  const before = calls;
+  const first = index.entries[0].seq;
+  await assertApiError(await fork(first, index.revision - 1), 409);
+  await assertApiError(await fork(999), 409);
+  for (const v of index.entries.slice(1))
+    await assertApiError(await fork(v.seq), 409);
+  const newRun = await readRun(await fork(first));
+  assert.equal(newRun.terminal.type, "paused");
+  assert.notEqual(newRun.terminal.runId, original.id);
+  assert.deepEqual(
+    newRun.events.map((e) => e.type),
+    ["done", "pause"],
+  );
+  assert.equal(calls, before);
+  const [copy, unchanged] = await api.history();
+  assert.deepEqual(unchanged, original);
+  assert.deepEqual(copy.checkpoint?.base, { runId: original.id, seq: first });
+  assert.equal(copy.metrics?.requests, 0);
+  await savedEvents(
+    await api.request("runs/" + copy.id + "/approval", "POST", approve(copy)),
+  );
+  assert.equal(calls, before + 2);
+});
+test("legacy checkpoint upgrades on resume without repeating a committed node", async (t) => {
+  const api = await setup(t);
+  const run = {
+    id: crypto.randomUUID(),
+    created: 1,
+    mode: "demo",
+    flow,
+    checkpoint: { attempt: 1 },
+    events: [
+      { id: "n1", type: "done", text: "old" },
+      { type: "error", text: "interrupted" },
+    ],
+  };
+  const db = new DatabaseSync(api.database);
+  try {
+    db.prepare("INSERT INTO docs VALUES (?,?)").run(
+      run.id,
+      JSON.stringify(run),
+    );
+  } finally {
+    db.close();
+  }
+  const events = await savedEvents(
+    await api.request("runs/" + run.id + "/resume", "POST", { attempt: 1 }),
+  );
+  assert.deepEqual(
+    events.map((e) => e.type),
+    ["finish"],
+  );
+  const [saved] = await api.history();
+  assert.equal(saved.checkpoint?.index?.version, 2);
+  assert.equal(saved.checkpoint?.index?.entries[0].attempt, 1);
+});
+function approve(run: Run) {
+  return {
+    attempt: run.checkpoint!.attempt,
+    revision: run.checkpoint!.index!.revision,
+    nodeId: run.events.at(-1)!.id,
+    choice: "approve",
+    comment: "保留 403 用例",
+  };
+}
+test("approval persists across restart, releases the worker and disallows stale or duplicate decisions", async (t) => {
+  const requests: string[] = [];
+  const api = await setup(t, async (req, res) => {
+    let body = "";
+    for await (const chunk of req) body += chunk;
+    requests.push(body);
+    reply(
+      res,
+      JSON.stringify({ summary: "scope", items: ["review permissions"] }),
+    );
+  });
+  const pause = await readRun(await api.request("runs", "POST", approvalFlow));
+  assert.equal(pause.terminal.type, "paused");
+  assert.equal(requests.length, 1);
+  const [saved] = await api.history();
+  const route = "runs/" + saved.id;
+  assert.equal(saved.events.at(-1)?.type, "pause");
+  assert.equal(saved.checkpoint?.index?.version, 2);
+  assert.equal(saved.checkpoint?.index?.entries.length, 1);
+  assert.equal((await (await api.request("runs/active")).json()).run, null);
+  await savedEvents(await api.run());
+  await api.restart();
+  assert.deepEqual(
+    await readRun(await api.request(route + "/events?attempt=1")),
+    pause,
+  );
+  const body = approve(saved);
+  const post = (changes = {}) =>
+    api.request(route + "/approval", "POST", { ...body, ...changes });
+  await assertApiError(await api.request(route + "/resume", "POST", {}), 409);
+  await assertApiError(await post({ nodeId: "n3" }), 409);
+  await assertApiError(await post({ revision: body.revision + 1 }), 409);
+  await assertApiError(await post({ attempt: 2 }), 409);
+  await assertApiError(await post({ choice: "reject", comment: " " }), 400);
+  await assertApiError(await post({ flow }), 400);
+  const results = await Promise.all([post(), post()]);
+  assert.deepEqual(results.map((r) => r.status).sort(), [200, 409]);
+  const events = await savedEvents(results.find((r) => r.status === 200)!);
+  assert.equal(events[0].approval?.comment, body.comment);
+  assert.deepEqual(
+    events
+      .filter((e) => e.type === "start")
+      .map((e) => e.id)
+      .sort(),
+    ["n3", "n4"],
+  );
+  assert.equal(requests.length, 4);
+  for (const raw of requests.slice(2)) {
+    const payload = JSON.parse(JSON.parse(raw).messages.at(-1).content);
+    assert.match(payload.upstream.n2, /保留 403 用例/);
+    assert.equal(payload.context.ancestors.n1.output.summary, "scope");
+  }
+  await assertApiError(await post(), 409);
+  const done = (await api.history()).find((r) => r.id === saved.id)!;
+  assert.equal(done.checkpoint!.attempt, 2);
+  assert.deepEqual(
+    done.checkpoint!.index!.entries[0],
+    saved.checkpoint!.index!.entries[0],
+  );
+  assert.equal(done.checkpoint!.index!.entries.length, 4);
+  assert.deepEqual(
+    await readRun(await api.request(route + "/events?attempt=1")),
+    pause,
+  );
+  assert.deepEqual(
+    await savedEvents(
+      await api.request(
+        route + "/events?attempt=2&afterSeq=" + (body.revision + 1),
+      ),
+    ),
+    events,
+  );
+});
+test("rejection is durable, needs no source or provider, and never schedules the next node", async (t) => {
+  const api = await setup(t);
+  const f = templates.find((t) => t.name === "代码审查与回归")!.flow;
+  const review = { files: [source], allowModel: false };
+  const first = await readRun(
+    await api.request("runs", "POST", { ...f, review }),
+  );
+  assert.equal(first.terminal.type, "paused");
+  const [saved] = await api.history();
+  const route = "runs/" + saved.id;
+  const body = approve(saved);
+  await assertApiError(
+    await api.request(route + "/approval", "POST", body),
+    409,
+  );
+  await assertApiError(
+    await api.request(route + "/approval", "POST", {
+      ...body,
+      review: { ...review, files: [{ ...source, text: "changed" }] },
+    }),
+    409,
+  );
+  const events = await savedEvents(
+    await api.request(route + "/approval", "POST", {
+      ...body,
+      choice: "reject",
+      comment: "需要复核行号",
+    }),
+  );
+  assert.deepEqual(
+    events.map((e) => e.type),
+    ["done", "finish"],
+  );
+  assert.equal(events[0].approval?.choice, "reject");
+  await api.restart();
+  assert.equal((await api.history())[0].checkpoint?.files, undefined);
+  await assertApiError(await api.request(route + "/resume", "POST", {}), 409);
+  await assertApiError(
+    await api.request(route + "/approval", "POST", body),
+    409,
+  );
+});
+test("two sequential approvals have separate revisions and cannot be bypassed", async (t) => {
+  const api = await setup(t);
+  const gate = approvalFlow.steps[1];
+  const flow = {
+    task: "two",
+    steps: [gate, { ...gate, id: "n5" }],
+    links: [{ source: gate.id, target: "n5" }],
+  };
+  const first = await readRun(await api.request("runs", "POST", flow));
+  assert.equal(first.terminal.type, "paused");
+  const [r] = await api.history();
+  const path = "runs/" + r.id + "/approval";
+  const second = await readRun(await api.request(path, "POST", approve(r)));
+  assert.equal(second.terminal.type, "paused");
+  assert.equal(second.events.at(-1)?.id, "n5");
+  const [pending] = await api.history();
+  assert.ok(approve(pending).revision > approve(r).revision);
+  await assertApiError(await api.request(path, "POST", approve(r)), 409);
+  await savedEvents(await api.request(path, "POST", approve(pending)));
+  assert.equal(
+    (await api.history())[0].events.filter((e) => e.approval).length,
+    2,
+  );
+});
+test("changed checkpoint outputs cannot be reused even with a current revision", async (t) => {
+  const api = await setup(t);
+  await readRun(await api.request("runs", "POST", approvalFlow));
+  const [r] = await api.history();
+  const db = new DatabaseSync(api.database);
+  try {
+    r.events.find((e) => e.type === "done")!.text = "stale";
+    db.prepare("UPDATE docs SET body=? WHERE id=?").run(
+      JSON.stringify({ version: 1, data: r }),
+      r.id,
+    );
+  } finally {
+    db.close();
+  }
+  await assertApiError(
+    await api.request("runs/" + r.id + "/approval", "POST", approve(r)),
+    409,
+  );
+});
 
 test("round checkpoints survive restart and SSE replays the decision, latest artifact and skipped branch", async (t) => {
   captureFailures(t);
@@ -206,11 +448,17 @@ async function readRun(response: Response) {
       return event;
     });
   const terminal = events.pop()!;
-  assert.ok(terminal.type === "saved" || terminal.type === "failed");
+  assert.ok(
+    terminal.type === "saved" ||
+      terminal.type === "failed" ||
+      terminal.type === "paused",
+  );
   assert.match(terminal.runId, /^[a-f0-9-]{36}$/);
   assert.ok(
     events.every((event) =>
-      ["start", "done", "skip", "finish", "error"].includes(event.type),
+      ["start", "done", "skip", "pause", "finish", "error"].includes(
+        event.type,
+      ),
     ),
   );
   return { events: events as RunEvent[], terminal };

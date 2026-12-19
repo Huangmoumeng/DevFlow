@@ -19,6 +19,7 @@ export function acknowledgement(
   index = run.events.length - 1,
 ): RunTerminal {
   const last = run.events[index];
+  if (last?.type === "pause") return { type: "paused", runId: run.id };
   if (last?.type === "finish") return { type: "saved", runId: run.id };
   if (last?.type === "error")
     return {
@@ -45,7 +46,9 @@ export class RunStream {
     this.attempt = attempt;
     this.start = attemptStart(run.events, attempt);
     const end = run.events.findIndex(
-      (e, i) => i >= this.start && (e.type === "error" || e.type === "finish"),
+      (e, i) =>
+        i >= this.start &&
+        (e.type === "error" || e.type === "finish" || e.type === "pause"),
     );
     if (end >= 0) {
       this.end = end + 1;

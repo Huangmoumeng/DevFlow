@@ -141,7 +141,7 @@ try {
   await page.getByText("演示模式").waitFor();
   await page.getByText("添加节点").click();
   const shelf = page.locator(".library-panel");
-  assert.equal(await shelf.locator(".library-node").count(), 9);
+  assert.equal(await shelf.locator(".library-node").count(), 10);
   if (process.env.NODE_SCREENSHOT)
     await page.screenshot({ path: process.env.NODE_SCREENSHOT });
   await shelf.getByRole("button", { name: "添加自定义任务" }).click();
@@ -168,15 +168,15 @@ try {
   if (process.env.TEMPLATE_SCREENSHOT)
     await page.screenshot({ path: process.env.TEMPLATE_SCREENSHOT });
   await shelf.getByLabel("插入后端接口设计").click();
-  assert.equal(await page.locator(".card").count(), 8);
+  assert.equal(await page.locator(".card").count(), 10);
   await page.locator(".react-flow__edge").nth(6).waitFor({ state: "attached" });
   await openTemplates();
   page.once("dialog", (d) => d.dismiss());
   await shelf.getByLabel("使用需求与验收").click();
-  assert.equal(await page.locator(".card").count(), 8);
+  assert.equal(await page.locator(".card").count(), 10);
   page.once("dialog", (d) => d.accept());
   await shelf.getByLabel("使用需求与验收").click();
-  assert.equal(await page.locator(".card").count(), 3);
+  assert.equal(await page.locator(".card").count(), 4);
   await page.getByText("保存", { exact: true }).click();
   await page.getByText("工作流已保存").waitFor();
   await page.reload();
@@ -184,6 +184,10 @@ try {
   await openTemplates();
   page.once("dialog", (d) => d.accept());
   await shelf.getByLabel("使用全栈功能开发").click();
+  assert.equal(await page.locator(".card").count(), 6);
+  assert.equal(await page.getByLabel("人工审批的模型").count(), 0);
+  page.once("dialog", (d) => d.accept());
+  await page.getByLabel("恢复示例").click();
   assert.equal(await page.locator(".card").count(), 4);
   await page.getByLabel("工作流需求").fill("验证审批工作流");
   await page.getByText("保存", { exact: true }).click();
@@ -527,6 +531,42 @@ try {
   await page.getByText("验收未通过 · 已执行未通过分支并保存").waitFor();
   await page.locator(".card.skipped").filter({ hasText: "交付汇总" }).waitFor();
   await page.locator(".card.done").filter({ hasText: "待解决问题" }).waitFor();
+  await openTemplates();
+  page.once("dialog", (d) => d.accept());
+  await shelf.getByLabel("使用需求与验收").click();
+  await page.getByText("保存", { exact: true }).click();
+  await page.getByText("工作流已保存").waitFor();
+  await page.getByText("运行工作流", { exact: true }).click();
+  await page.getByText("已暂停并保存 · 可在历史中审批").waitFor();
+  await page.reload();
+  const box = page.locator("aside .approval-box");
+  await box.waitFor();
+  assert.equal(await page.locator(".card.paused").count(), 1);
+  await box.getByText(/核对需求分析/).click();
+  await box.getByLabel("审批意见").fill("确认权限和边界条件，补充 403 用例。");
+  await page.waitForTimeout(350);
+  if (process.env.APPROVAL_SCREENSHOT)
+    await page.screenshot({ path: process.env.APPROVAL_SCREENSHOT });
+  await box.getByText("通过并继续").click();
+  await page.getByText("续跑完成 · 已更新原记录").waitFor();
+  assert.equal(await page.locator(".card.done").count(), 4);
+  await page.getByText("历史", { exact: true }).click();
+  await page.locator("article > details > summary").first().click();
+  await page.locator("article .versions > summary").first().click();
+  await page.getByText(/人工审批 · 第 1 轮 · 已通过/).waitFor();
+  await page.locator("article .versions details summary").first().click();
+  page.once("dialog", (d) => d.accept());
+  await page.getByRole("button", { name: "从此版本另开运行" }).click();
+  await box.waitFor();
+  await page.getByText("历史", { exact: true }).click();
+  await page.locator("article > details > summary").first().click();
+  const historyBox = page.locator("article .approval-box").first();
+  assert.ok(await historyBox.getByText("拒绝并结束").isDisabled());
+  await historyBox.getByLabel("审批意见").fill("需补充验收条件");
+  page.once("dialog", (d) => d.accept());
+  await historyBox.getByText("拒绝并结束").click();
+  await page.getByText("审批已拒绝 · 运行已结束").waitFor();
+  assert.equal(await page.locator(".card.declined").count(), 1);
   // A model review must ask before sending any source, including repeat runs.
   await page.route("**/api/flow", async (route) => {
     const response = await route.fetch();
@@ -561,7 +601,7 @@ try {
   assert.equal(requests, 1);
   assert.deepEqual(errors, []);
   console.log(
-    "PASS · branching, revisions, shared context, node library, workflow templates, model settings, per-node selection, connections, edit, persistence, execution, pagination, failed save, interrupted nodes, SSE reattach, cancel, manual resume, read-only review, static analysis, source verification, model consent, patch approval and Git validation",
+    "PASS · approval, pause, version fork, rejection, branching, revisions, shared context, node library, workflow templates, model settings, per-node selection, connections, edit, persistence, execution, pagination, failed save, interrupted nodes, SSE reattach, cancel, manual resume, read-only review, static analysis, source verification, model consent, patch approval and Git validation",
   );
 } finally {
   await browser?.close();

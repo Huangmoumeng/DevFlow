@@ -29,6 +29,11 @@ export const nodePresets: Record<Role, Preset> = {
       "将需求与上游结果整理成简洁的 Markdown 文档。列出使用条件、操作步骤、示例和常见错误，把未经验证的信息标为待确认。",
   },
   static: preset(staticStep, "本地解析 JS/TS，需要选择文件"),
+  approval: {
+    label: "人工审批",
+    description: "暂停并保存，等待用户通过或拒绝",
+    prompt: "请核对上游方案及验收条件，确认是否可以继续。",
+  },
   condition: {
     label: "条件分支",
     description: "审核上游，按结果分流或退回修改",
@@ -122,42 +127,95 @@ export const feedbackFlow: Flow = {
   ],
 };
 
+function humanReview(task: string, question: string, ...stages: Role[][]) {
+  const flow = staged(task, ...stages);
+  const approval = flow.steps.find((s) => s.role === "approval")!;
+  approval.prompt = question;
+  for (const step of flow.steps) {
+    if (step.position.y > approval.position.y) step.includeAncestors = true;
+    if (step.role === "plan") step.format = "artifact";
+  }
+  return flow;
+}
+
+function design(role: "web" | "api") {
+  const web = role === "web";
+  const flow = staged(
+    web
+      ? "为团队看板设计可筛选的任务列表，覆盖加载、空数据和失败状态。"
+      : "设计任务评论的创建、查询和删除接口，说明权限与错误响应。",
+    ["plan"],
+    [role],
+    ["condition"],
+    web ? ["test", "docs"] : ["test", "docs", "custom"],
+  );
+  const [plan, , gate, ...outlets] = flow.steps;
+  plan.format = "artifact";
+  gate.label = web ? "页面验收" : "接口验收";
+  gate.prompt = web
+    ? "审核筛选、加载、空数据、失败重试与键盘交互是否齐全。"
+    : "审核字段、权限、幂等和错误响应能否支持前后端联调。";
+  gate.includeAncestors = true;
+  gate.maxRevisions = 2;
+  for (const step of outlets) {
+    step.includeAncestors = true;
+    step.position.y += 26;
+    const rejected = step === outlets.at(-1);
+    flow.links.find((e) => e.target === step.id)!.branch = rejected
+      ? "fail"
+      : "pass";
+    if (rejected) {
+      step.label = "待解决问题";
+      step.prompt =
+        "列出最后一轮仍未满足的要求、影响和人工核对方法，不得声称验收通过。";
+    }
+  }
+  return flow;
+}
+const fullStack = humanReview(
+  example.task,
+  "请确认接口字段、权限与错误响应，再启动前后端设计。",
+  ["plan"],
+  ["approval"],
+  ["web", "api"],
+  ["review"],
+  ["docs"],
+);
+Object.assign(fullStack.steps[0], {
+  label: "接口契约",
+  prompt: feedbackFlow.steps[0].prompt,
+});
+fullStack.context = feedbackFlow.context;
+fullStack.steps[4].prompt = example.steps[3].prompt;
+Object.assign(fullStack.steps[5], {
+  label: "交付汇总",
+  prompt:
+    "根据接口契约、前后端方案及审查意见汇总交付草案，明确列出尚未验证或解决的问题。",
+});
 export const templates = [
-  { name: "全栈联调与反馈", flow: feedbackFlow },
-  { name: "全栈功能开发", flow: example },
-  {
-    name: "前端页面开发",
-    flow: staged(
-      "为团队看板设计可筛选的任务列表，覆盖加载、空数据和失败状态。",
-      ["plan"],
-      ["web"],
-      ["test"],
-    ),
-  },
-  {
-    name: "后端接口设计",
-    flow: staged(
-      "设计任务评论的创建、查询和删除接口，说明权限与错误响应。",
-      ["plan"],
-      ["api"],
-      ["test", "docs"],
-    ),
-  },
-  {
-    name: "代码审查与回归",
-    flow: staged(
-      "核实静态检查候选，补充遗漏的正确性问题，并为每个有效问题设计回归用例。",
-      ["static"],
-      ["review"],
-      ["test"],
-    ),
-  },
   {
     name: "需求与验收",
-    flow: staged(
+    flow: humanReview(
       "把功能需求拆解成用户故事，补充验收用例和使用说明。",
+      "请确认需求范围、边界场景和验收标准，再生成测试与文档。",
       ["plan"],
+      ["approval"],
       ["test", "docs"],
+    ),
+  },
+  { name: "全栈联调与反馈", flow: feedbackFlow },
+  { name: "全栈功能开发", flow: fullStack },
+  { name: "前端页面开发", flow: design("web") },
+  { name: "后端接口设计", flow: design("api") },
+  {
+    name: "代码审查与回归",
+    flow: humanReview(
+      "核实静态检查候选，补充遗漏的正确性问题，并为每个有效问题设计回归用例。",
+      "请核对引用与审查意见，确认哪些问题应进入回归测试设计。",
+      ["static"],
+      ["review"],
+      ["approval"],
+      ["test"],
     ),
   },
   {

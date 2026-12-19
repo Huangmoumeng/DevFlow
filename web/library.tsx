@@ -5,6 +5,7 @@ import {
   ChevronDown,
   FileSearch,
   GitBranch,
+  ClipboardCheck,
   GripVertical,
   LayoutTemplate,
   ListChecks,
@@ -32,6 +33,7 @@ export const icons = {
   review: ScanLine,
   static: FileSearch,
   condition: GitBranch,
+  approval: ClipboardCheck,
   test: TestTubeDiagonal,
   docs: BookOpen,
   custom: Bot,
@@ -48,7 +50,10 @@ function Preview({ flow }: { flow: Flow }) {
     flow.steps.map((s) => [
       s.id,
       {
-        x: 26 + (s.position.x - centerX) / 12,
+        x:
+          26 +
+          (s.position.x - centerX) /
+            Math.max(12, (Math.max(...xs) - centerX) / 18),
         y: 26 + (s.position.y - centerY) / Math.max(10, centerY / 19),
       },
     ]),
@@ -89,8 +94,16 @@ function Preview({ flow }: { flow: Flow }) {
 }
 
 function route(flow: Flow) {
-  if (flow.steps.some((s) => s.role === "condition"))
-    return "契约 → 前后端 → 验收 · 最多修改 2 次";
+  const gate = flow.steps.find((s) => s.role === "condition");
+  if (gate)
+    return (
+      flow.steps[0].label +
+      " → " +
+      gate.label +
+      " · 最多修改 " +
+      gate.maxRevisions +
+      " 次"
+    );
   const rows = new Map<number, string[]>();
   for (const step of flow.steps) {
     const y = step.position.y;
@@ -182,7 +195,7 @@ export function Library({
           disabled={locked}
           title="恢复示例"
           aria-label="恢复示例"
-          onClick={() => apply(example, "全栈功能开发")}
+          onClick={() => apply(example, "基础示例")}
         >
           <RotateCcw />
         </button>

@@ -1,5 +1,6 @@
 import { RepositoryPicker, CitationView, emptySelection } from "./repository";
 import { PatchButton } from "./patch";
+import { ApprovalPanel, Versions } from "./approval";
 import { OutputSettings, RoundResults } from "./feedback";
 import { Library, icons, dragType } from "./library";
 import {
@@ -55,6 +56,10 @@ import {
   reusable,
   rejected,
   canResume,
+  modelRole,
+  pendingApproval,
+  declined,
+  type Approval,
   attemptStart,
   currentEvents,
   nodeStatus,
@@ -76,6 +81,7 @@ import {
   saveDraft,
   runFlow,
   resumeFlow,
+  forkFlow,
   getRun,
   watchRun,
   cancelRun,
@@ -98,6 +104,8 @@ const statusLabels = {
   done: "已完成",
   interrupted: "已中断",
   skipped: "未执行",
+  paused: "待审批",
+  declined: "已拒绝",
 };
 type HistoryPage = Awaited<ReturnType<typeof getHistory>> & {
   cursors: string[];
@@ -113,6 +121,7 @@ const names = {
   static: "本地 JS/TS",
   custom: "Custom",
   condition: "条件分支",
+  approval: "人工确认",
 };
 type CardNode = Node<
   {
@@ -134,7 +143,7 @@ function Card({ data }: NodeProps<CardNode>) {
       className={[
         "card",
         role === "condition" ? "gate" : "",
-        role !== "static" ? "with-model" : "",
+        modelRole(data.step) ? "with-model" : "",
         data.active ? "focus" : "",
         data.status,
       ].join(" ")}
@@ -164,7 +173,7 @@ function Card({ data }: NodeProps<CardNode>) {
       ) : (
         <span className="dot" />
       )}
-      {role !== "static" && data.picker && (
+      {modelRole(data.step) && data.picker && (
         <ModelPicker step={data.step} options={data.picker} compact />
       )}
       {role === "condition" ? (
@@ -221,6 +230,7 @@ function Studio() {
   const [settings, setSettings] = useState<{ nodeId?: string }>();
   const [busy, setBusy] = useState(false);
   const [subscription, setSubscription] = useState<Subscription | null>(null);
+  const [waiting, setWaiting] = useState<Run | null>(null);
   const [reconnecting, setReconnecting] = useState(false);
   const [cancelling, setCancelling] = useState(false);
   const [snapshot, setSnapshot] = useState(example);
@@ -252,7 +262,7 @@ function Studio() {
   const assigned = displayed.steps.filter((s) => usesModel(s, mode));
   const mixed =
     !!assigned.length &&
-    displayed.steps.some((s) => s.role !== "static" && !usesModel(s, mode));
+    displayed.steps.some((s) => modelRole(s) && !usesModel(s, mode));
   const picker: ModelPickerProps = {
     catalog,
     defaultMode: mode,
@@ -267,7 +277,7 @@ function Studio() {
   function assignModel(modelId?: string, id?: string) {
     setNodes((ns) =>
       ns.map((n) =>
-        n.data.step.role === "static" || (id && n.id !== id)
+        !modelRole(n.data.step) || (id && n.id !== id)
           ? n
           : { ...n, data: { step: { ...n.data.step, modelId } } },
       ),
@@ -276,6 +286,7 @@ function Studio() {
   const fit = () => setTimeout(() => void fitView(fitOptions), 60);
   function load(f: Flow) {
     say("");
+    setWaiting(null);
     setSavedRunId(undefined);
     setResumed(null);
     setNodes(asNodes(f));
@@ -412,18 +423,38 @@ function Studio() {
       setPaging(false);
     }
   }
-  async function run(prior?: Run) {
+  async function run(prior?: Run, decision?: Approval, forkAt?: number) {
     const target = prior?.flow ?? flow;
     validateGraph(target);
-    const selected = prior
-      ? (prior.checkpoint?.files ?? []).map(({ path, digest }) => {
-          const file = selection.files.find(
-            (f) => f.path === path && f.digest === digest,
-          );
-          if (!file) throw Error("请先在配置中重新勾选原版本文件 " + path);
-          return file;
-        })
-      : selection.files;
+    if (prior && decision?.choice === "reject") {
+      return observe(
+        target,
+        prior.events.filter(committed),
+        true,
+        (emit, hooks) =>
+          resumeFlow(
+            prior.id,
+            prior.checkpoint!.attempt,
+            emit,
+            undefined,
+            hooks,
+            prior.checkpoint!.index!.revision,
+            { ...decision, nodeId: pendingApproval(prior)!.id },
+          ),
+      );
+    }
+    const selected =
+      forkAt && prior?.checkpoint?.index?.sourceHash && !prior.checkpoint.files
+        ? selection.files
+        : prior
+          ? (prior.checkpoint?.files ?? []).map(({ path, digest }) => {
+              const file = selection.files.find(
+                (f) => f.path === path && f.digest === digest,
+              );
+              if (!file) throw Error("请先在配置中重新勾选原版本文件 " + path);
+              return file;
+            })
+          : selection.files;
     const files = selected.map(({ path, text }) => ({ path, text }));
     if (!files.length && target.steps.some((s) => s.role === "static"))
       throw Error("静态检查需要先选择审查文件");
@@ -458,10 +489,32 @@ function Studio() {
       )
     )
       return;
+    if (prior && forkAt) {
+      return observe(target, [], false, (emit, hooks) =>
+        forkFlow(
+          prior.id,
+          prior.checkpoint!.index!.revision,
+          forkAt,
+          emit,
+          review,
+          hooks,
+        ),
+      );
+    }
     const reused = prior?.events.filter(committed) ?? [];
     return observe(target, reused, prior !== undefined, (emit, hooks) =>
       prior
-        ? resumeFlow(prior.id, prior.checkpoint!.attempt, emit, review, hooks)
+        ? resumeFlow(
+            prior.id,
+            prior.checkpoint!.attempt,
+            emit,
+            review,
+            hooks,
+            prior.checkpoint!.index?.revision,
+            decision
+              ? { ...decision, nodeId: pendingApproval(prior)!.id }
+              : undefined,
+          )
         : runFlow(target, emit, review, hooks),
     );
   }
@@ -506,7 +559,11 @@ function Studio() {
     setTab("result");
     setEvents(reused);
     let failedReview = rejected(reused);
+    let paused = false,
+      denied = false;
     function emit(e: RunEvent) {
+      if (e.type === "pause") paused = true;
+      if (e.approval?.choice === "reject") denied = true;
       if (e.branch === "fail") failedReview = true;
       setEvents((prev) => [...prev, e]);
       if (e.type === "finish") say("执行已完成 · 正在保存运行记录");
@@ -515,6 +572,7 @@ function Studio() {
     try {
       await connect(emit, {
         onConnection(sub, retrying) {
+          setWaiting(null);
           observedId = sub.runId;
           setSubscription(sub);
           setReconnecting(retrying);
@@ -522,16 +580,26 @@ function Studio() {
         },
         onTerminal() {
           setSubscription(null);
-          rememberWatch();
+          if (!paused) rememberWatch();
         },
       });
       setSavedRunId(observedId);
+      if (paused && observedId) {
+        const saved = await getRun(observedId);
+        if (saved && pendingApproval(saved)) {
+          setWaiting(saved);
+          say("已暂停并保存 · 可在历史中审批");
+        } else say("该审批已更新，请查看历史");
+        return;
+      }
       say(
-        failedReview
-          ? "验收未通过 · 已执行未通过分支并保存"
-          : resume
-            ? "续跑完成 · 已更新原记录"
-            : "运行完成 · 结果已存入历史",
+        denied
+          ? "审批已拒绝 · 运行已结束"
+          : failedReview
+            ? "验收未通过 · 已执行未通过分支并保存"
+            : resume
+              ? "续跑完成 · 已更新原记录"
+              : "运行完成 · 结果已存入历史",
       );
     } finally {
       setBusy(false);
@@ -569,7 +637,7 @@ function Studio() {
                 ? "已跳过 · 未命中分支"
                 : statusLabels[status]}
             </small>
-            {step.role !== "static" && (
+            {modelRole(step) && (
               <small className="result-model">
                 {metrics?.nodes.findLast((n) => n.nodeId === step.id)?.model ??
                   (step.modelId
@@ -588,7 +656,7 @@ function Studio() {
           {e?.citations?.map((citation, i) => (
             <div className="finding" key={i}>
               <CitationView citation={citation} files={selection.files} />
-              {runId && list.at(-1)?.type === "finish" && (
+              {runId && list.at(-1)?.type === "finish" && !declined(list) && (
                 <PatchButton
                   runId={runId}
                   model={usesModel(step, runMode)}
@@ -810,7 +878,7 @@ function Studio() {
                 />
                 <p>
                   {!hasModelSteps(flow)
-                    ? "仅在本地检查选中的 JS/TS 文件，不调用模型。"
+                    ? "仅执行本地操作，不调用模型。"
                     : assigned.length
                       ? assigned.length +
                         " 个节点会向模型发送需求、提示词、共享上下文及所选上游输出。反馈修改会额外调用模型。" +
@@ -872,7 +940,23 @@ function Studio() {
                         onChange={(e) => edit({ label: e.target.value })}
                       />
                     </label>
-                    {current.role === "static" ? (
+                    {current.role === "approval" ? (
+                      <>
+                        <label>
+                          审批说明
+                          <textarea
+                            rows={4}
+                            disabled={locked}
+                            maxLength={3000}
+                            value={current.prompt}
+                            onChange={(e) => edit({ prompt: e.target.value })}
+                          />
+                        </label>
+                        <p>
+                          执行到这里会保存并暂停。通过后沿原记录继续，拒绝则结束本次运行。此节点不调用模型。
+                        </p>
+                      </>
+                    ) : current.role === "static" ? (
                       <p>
                         只读解析所选 JS/TS 文件，最多列出 8
                         条带行号的候选。将下方圆点连接到审查节点，让模型核实、解释并补充。演示模式只展示本地规则结果。
@@ -892,8 +976,7 @@ function Studio() {
                           <ModelPicker step={current} options={picker} />
                           {flow.steps.some(
                             (s) =>
-                              s.role !== "static" &&
-                              s.modelId !== current.modelId,
+                              modelRole(s) && s.modelId !== current.modelId,
                           ) && (
                             <button
                               className="apply-model"
@@ -965,6 +1048,17 @@ function Studio() {
                     存在未通过的验收，请查看分支结果。
                   </p>
                 )}
+                {waiting && (
+                  <ApprovalPanel
+                    key={waiting.id + waiting.checkpoint!.attempt}
+                    run={waiting}
+                    locked={locked}
+                    submit={(decision) => perform(() => run(waiting, decision))}
+                  />
+                )}
+                {declined(events) && (
+                  <p className="verdict fail">审批已拒绝，后续任务未执行。</p>
+                )}
                 {results(snapshot, events, busy)}
                 {!busy && events.at(-1)?.type === "error" && (
                   <p>{events.at(-1)?.text}。可在「历史」中查看续跑选项。</p>
@@ -1019,6 +1113,8 @@ function Studio() {
                     <span className="pill">验收未通过</span>
                   )}
                   {canResume(r) && <span className="pill">可续跑</span>}
+                  {pendingApproval(r) && <span className="pill">待审批</span>}
+                  {declined(r.events) && <span className="pill">已拒绝</span>}
                   <small>
                     {new Date(r.created).toLocaleString()} · {r.mode}
                   </small>
@@ -1026,6 +1122,18 @@ function Studio() {
                 {r.events.at(-1)?.type === "error" && (
                   <p>{r.events.at(-1)?.text}</p>
                 )}
+                {pendingApproval(r) && (
+                  <ApprovalPanel
+                    run={r}
+                    locked={locked || paging}
+                    submit={(decision) => perform(() => run(r, decision))}
+                  />
+                )}
+                <Versions
+                  run={r}
+                  locked={locked || paging}
+                  fork={(seq) => perform(() => run(r, undefined, seq))}
+                />
                 {canResume(r) && (
                   <div className="resume-context">
                     <p>

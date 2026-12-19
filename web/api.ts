@@ -19,6 +19,7 @@ import {
   type Subscription,
   type Flow,
   type RunEvent,
+  type Approval,
 } from "../shared/flow";
 
 async function json<T>(res: Response, schema: z.ZodType<T>) {
@@ -31,7 +32,12 @@ async function request(
   path: string,
   method = "GET",
   body?:
-    | ((Flow | { attempt: number }) & { review?: Review })
+    | ((
+        | Flow
+        | { revision: number; seq: number }
+        | { attempt: number; revision?: number }
+        | (Approval & { nodeId: string; attempt: number; revision: number })
+      ) & { review?: Review })
     | PatchRequest
     | ModelUpdate
     | NewModel
@@ -99,17 +105,40 @@ export async function runFlow(
   return follow(emit, hooks, undefined, res);
 }
 
+export async function forkFlow(
+  runId: string,
+  revision: number,
+  seq: number,
+  emit: (e: RunEvent) => void,
+  review?: Review,
+  hooks?: StreamHooks,
+) {
+  const response = await request("runs/" + runId + "/fork", "POST", {
+    revision,
+    seq,
+    review,
+  });
+  return follow(emit, hooks, undefined, response);
+}
 export async function resumeFlow(
   runId: string,
   attempt: number,
   emit: (event: RunEvent) => void,
   review?: Review,
   hooks?: StreamHooks,
+  revision?: number,
+  decision?: Approval & { nodeId: string },
 ) {
-  const res = await request("runs/" + runId + "/resume", "POST", {
-    attempt,
-    review,
-  });
+  const res = await request(
+    "runs/" + runId + (decision ? "/approval" : "/resume"),
+    "POST",
+    {
+      ...decision,
+      revision,
+      attempt,
+      review,
+    },
+  );
   return follow(emit, hooks, { runId, attempt: attempt + 1 }, res);
 }
 
@@ -223,7 +252,7 @@ async function follow(
   initial?: Response,
 ) {
   let seq: number | undefined;
-  let outcome: "finish" | "error" | undefined;
+  let outcome: "finish" | "error" | "pause" | undefined;
   let failures = 0;
   let response = initial ?? (sub && (await reconnect(sub)));
   while (true) {
@@ -242,10 +271,11 @@ async function follow(
         seq = frame.seq;
         failures = 0;
         const e = frame.event;
-        if (e.type === "failed" || e.type === "saved") {
+        if (e.type === "failed" || e.type === "saved" || e.type === "paused") {
           if (
             !outcome ||
             (e.type === "saved" && outcome !== "finish") ||
+            (e.type === "paused" && outcome !== "pause") ||
             (e.type === "failed" &&
               e.stage === "execution" &&
               outcome !== "error")
@@ -257,7 +287,8 @@ async function follow(
         }
         if (outcome) throw Error(unconfirmed);
         emit(e);
-        if (e.type === "finish" || e.type === "error") outcome = e.type;
+        if (e.type === "finish" || e.type === "error" || e.type === "pause")
+          outcome = e.type;
       }
     } else await response?.body?.cancel().catch(() => {});
     if (!sub || failures >= waits.length) throw Error(unconfirmed);

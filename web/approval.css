@@ -1,0 +1,80 @@
+.symbol.approval {
+  background: #fff0d2;
+  color: #9c620a;
+}
+.card.paused {
+  border-color: #d19019;
+  background: #fffaf0;
+}
+.card.paused .dot {
+  background: #d19019;
+}
+.card.declined {
+  border-color: #c84b4b;
+}
+.approval-box {
+  padding: 14px;
+  margin: 14px 0;
+  background: #fffbf2;
+  border: 1px solid #f0d49a;
+  border-radius: 12px;
+}
+.approval-box h3,
+.decision-actions {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+.approval-box h3 {
+  color: #935917;
+}
+.approval-box p {
+  color: #554526;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+.approval-box details,
+.versions details {
+  font-size: 12px;
+  padding: 8px 0;
+}
+.approval-box small,
+.versions small {
+  color: #6b6f80;
+}
+.approval-box pre,
+.version-text {
+  max-height: 260px;
+  overflow: auto;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+.decision-actions {
+  flex-wrap: wrap;
+  margin-top: 12px;
+}
+.decision-actions button {
+  padding: 8px;
+  font-size: 12px;
+  flex: 1;
+  justify-content: center;
+}
+.decision-actions button:last-child {
+  color: #a23535;
+}
+.versions {
+  font-size: 13px;
+}
+.versions > summary {
+  color: var(--accent);
+}
+.versions svg {
+  vertical-align: middle;
+  margin-right: 5px;
+}
+.version-text {
+  margin-top: 8px;
+  background: #f5f7fc;
+  padding: 10px;
+  line-height: 1.6;
+}

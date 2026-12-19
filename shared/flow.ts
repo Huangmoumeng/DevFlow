@@ -38,6 +38,7 @@ export const flowSchema = z.object({
           "custom",
           "static",
           "condition",
+          "approval",
         ]),
         maxRevisions: z.number().int().min(0).max(3).optional(),
         format: z.literal("artifact").optional(),
@@ -66,8 +67,11 @@ export const staticStep: Step = {
   position: { x: 0, y: 0 },
 };
 
+export function modelRole(step: Step) {
+  return step.role !== "static" && step.role !== "approval";
+}
 export function hasModelSteps(flow: Flow) {
-  return flow.steps.some((step) => step.role !== "static");
+  return flow.steps.some(modelRole);
 }
 
 export function executionMode(flow: Flow, defaultMode: "demo" | "model") {
@@ -75,17 +79,25 @@ export function executionMode(flow: Flow, defaultMode: "demo" | "model") {
 }
 
 export function usesModel(step: Step, defaultMode: string) {
-  return step.role !== "static" && (!!step.modelId || defaultMode === "model");
+  return modelRole(step) && (!!step.modelId || defaultMode === "model");
 }
 export function defaultModeChanged(run: Run, current: string) {
   return (
     (run.defaultMode ?? run.mode) !== current &&
-    run.flow.steps.some((s) => s.role !== "static" && !s.modelId)
+    run.flow.steps.some((s) => modelRole(s) && !s.modelId)
   );
 }
+const approvalFields = z.object({
+  choice: z.enum(["approve", "reject"]),
+  comment: z.string().trim().max(1000),
+});
+export type Approval = z.infer<typeof approvalFields>;
 export const runEventSchema = z
   .object({
-    type: z.enum(["start", "done", "skip", "error", "finish"]),
+    type: z.enum(["start", "done", "skip", "pause", "error", "finish"]),
+    approval: approvalFields
+      .extend({ at: z.number().int().nonnegative() })
+      .optional(),
     round: z.number().int().min(1).max(4).optional(),
     decision: decisionSchema.optional(),
     artifact: artifactSchema.optional(),
@@ -98,6 +110,8 @@ export const runEventSchema = z
   })
   .refine((event) => {
     if (event.citations && event.type !== "done") return false;
+    if (event.approval && event.type !== "done") return false;
+    if (event.type === "pause") return !!event.id;
     if (event.type === "start" || event.type === "skip") return !!event.id;
     if (event.type === "done") return !!event.id && !!event.text;
     if (event.type === "error") return !event.id && !!event.text;
@@ -108,6 +122,7 @@ export type RunEvent = z.infer<typeof runEventSchema>;
 // Final acknowledgements travel over SSE only. History stores execution events.
 const terminalSchema = z.discriminatedUnion("type", [
   z.object({ type: z.literal("saved"), runId: z.uuid() }),
+  z.object({ type: z.literal("paused"), runId: z.uuid() }),
   z.object({
     type: z.literal("failed"),
     runId: z.uuid(),
@@ -156,9 +171,45 @@ export const draftSchema = z.object({ flow: validFlowSchema, mode });
 export const resumeSchema = z
   .object({
     attempt: attemptSchema.optional(),
+    revision: z.number().int().nonnegative().optional(),
     review: reviewSchema.optional(),
   })
   .strict();
+export const approvalSchema = approvalFields
+  .extend({
+    nodeId: id,
+    attempt: attemptSchema,
+    revision: z.number().int().positive(),
+    review: reviewSchema.optional(),
+  })
+  .strict()
+  .refine((x) => x.choice !== "reject" || !!x.comment);
+const digest = z.string().regex(/^[a-f0-9]{64}$/);
+export const forkSchema = z
+  .object({
+    revision: z.number().int().positive(),
+    seq: z.number().int().positive(),
+    review: reviewSchema.optional(),
+  })
+  .strict();
+const checkpointIndex = z.object({
+  version: z.literal(2),
+  revision: z.number().int().nonnegative(),
+  snapshotHash: digest,
+  sourceHash: digest.optional(),
+  logHash: digest,
+  entries: z.array(
+    z.object({
+      nodeId: id,
+      round: z.number().int().positive(),
+      attempt: attemptSchema,
+      seq: z.number().int().positive(),
+      inputHash: digest,
+      outputHash: digest,
+    }),
+  ),
+});
+export type CheckpointIndex = z.infer<typeof checkpointIndex>;
 
 export const progressSchema = z
   .object({
@@ -173,6 +224,10 @@ export const progressSchema = z
       .object({
         attempt: attemptSchema,
         files: manifestSchema.optional(),
+        index: checkpointIndex.optional(),
+        base: z
+          .object({ runId: z.uuid(), seq: z.number().int().positive() })
+          .optional(),
       })
       .optional(),
   })
@@ -184,27 +239,57 @@ export const progressSchema = z
   });
 export const runSchema = progressSchema.refine((run) => {
   const last = run.events.at(-1)?.type;
-  return last === "finish" || last === "error";
+  return (
+    last === "finish" ||
+    last === "error" ||
+    (last === "pause" &&
+      !!run.checkpoint?.index &&
+      run.flow.steps.some(
+        (s) => s.id === run.events.at(-1)?.id && s.role === "approval",
+      ))
+  );
 });
 export type Run = z.infer<typeof runSchema>;
 export const snapshotSchema = z.object({ run: progressSchema.nullable() });
-/** The next manual attempt begins after the preceding error. */
+/** Each pause and each error closes one subscription attempt. */
 export function attemptStart(events: RunEvent[], attempt: number) {
   if (attempt === 1) return 0;
   let current = 1;
   for (const [i, event] of events.entries()) {
-    if (event.type === "error" && ++current === attempt) return i + 1;
+    if (
+      (event.type === "error" || event.type === "pause") &&
+      ++current === attempt
+    )
+      return i + 1;
   }
   throw Error("执行次数与记录不一致");
 }
 export function canResume(run: Run) {
   return !!run.checkpoint && run.events.at(-1)?.type === "error";
 }
+export function pendingApproval(run: Run) {
+  const last = run.events.at(-1);
+  if (last?.type !== "pause" || !run.checkpoint?.index) return;
+  return run.flow.steps.find((s) => s.id === last.id && s.role === "approval");
+}
+export function declined(events: RunEvent[]) {
+  return events.some((e) => e.approval?.choice === "reject");
+}
+// A fork is a new execution and never inherits a person's authorization.
+export function forkPrefix(run: Run, seq: number) {
+  const version = run.checkpoint?.index?.entries.find((v) => v.seq === seq);
+  if (!version) return;
+  const end = seq - version.attempt;
+  const prefix = run.events.slice(0, end + 1);
+  if (prefix.at(-1)?.type !== "done" || prefix.some((e) => e.approval)) return;
+  return prefix.filter(committed);
+}
 
 // Keep the full log for audit, but hide stale starts from earlier attempts.
 export function currentEvents(events: RunEvent[]) {
   const previous = events.findLastIndex(
-    (e, i) => e.type === "error" && i < events.length - 1,
+    (e, i) =>
+      (e.type === "error" || e.type === "pause") && i < events.length - 1,
   );
   return events.filter((e, i) => i > previous || committed(e));
 }
@@ -293,6 +378,11 @@ export function validateGraph(flow: Flow) {
     list.push(source);
   }
   for (const step of flow.steps) {
+    if (
+      step.role === "approval" &&
+      (step.modelId || step.format || step.includeAncestors)
+    )
+      throw Error("人工审批只能由用户确认，不使用模型或输出格式");
     if (step.format && (step.role === "condition" || step.role === "static"))
       throw Error("条件与静态检查节点使用固定输出格式");
     if (step.role !== "condition") {
@@ -315,6 +405,7 @@ export function validateGraph(flow: Flow) {
         if (
           parent.role === "static" ||
           parent.role === "condition" ||
+          parent.role === "approval" ||
           flow.links.some((e) => e.source === source && e.target !== step.id)
         )
           throw Error("启用反馈时，直接上游必须是只连接到此条件的普通角色节点");
@@ -358,10 +449,12 @@ export function nodeStatus(
   running: boolean,
 ) {
   const last = events.findLast((e) => e.id === nodeId);
+  if (last?.type === "pause") return "paused";
+  if (last?.approval?.choice === "reject") return "declined";
   if (last?.type === "done") return "done";
   if (last?.type === "skip") return "skipped";
   const stopped =
     events.at(-1)?.type === "error" || (!running && events.length > 0);
   if (last?.type === "start") return stopped ? "interrupted" : "start";
-  return stopped ? "skipped" : "waiting";
+  return stopped && events.at(-1)?.type !== "pause" ? "skipped" : "waiting";
 }

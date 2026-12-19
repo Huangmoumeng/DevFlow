@@ -127,7 +127,10 @@ export async function proposePatch(
   env: NodeJS.ProcessEnv,
   signal: AbortSignal,
 ) {
-  if (run.events.at(-1)?.type !== "finish")
+  if (
+    run.events.at(-1)?.type !== "finish" ||
+    run.events.some((e) => e.approval?.choice === "reject")
+  )
     throw new PatchError("请先完成审查并保存运行结果", 409);
   const event = run.events.findLast(
     (e) => e.type === "done" && e.id === input.nodeId,

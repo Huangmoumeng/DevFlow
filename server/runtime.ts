@@ -95,6 +95,7 @@ export async function execute(
   history: readonly RunEvent[] = [],
 ) {
   const parents = validateGraph(flow);
+  let waiting: Step | undefined;
   const steps = new Map(flow.steps.map((s) => [s.id, s]));
   const key = (id: string, round = 1) => id + ":" + round;
   const cache = new Map(
@@ -194,6 +195,17 @@ export async function execute(
   }
 
   async function runStep(step: Step, results: Outputs) {
+    // Drain already started siblings. No new task may cross an approval
+    // barrier until its human decision has been durably committed.
+    if (waiting) return { results: {} };
+    if (
+      step.role === "approval" &&
+      !cache.has(key(step.id)) &&
+      !inputsFor(flow, step, results).skip
+    ) {
+      waiting = step;
+      return { results: {} };
+    }
     // A review owns its revisable inputs exclusively. Publish their latest
     // versions to other graph tasks only once the bounded loop has settled.
     const changes: Outputs = {};
@@ -238,5 +250,10 @@ export async function execute(
   await builder
     .compile()
     .invoke({ results: {} }, { signal, maxConcurrency: 4 });
-  emit({ type: "finish" });
+  signal.throwIfAborted();
+  emit(
+    waiting
+      ? { type: "pause", id: waiting.id, text: waiting.prompt }
+      : { type: "finish" },
+  );
 }

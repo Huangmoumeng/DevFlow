@@ -3,6 +3,7 @@ import { join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { z } from "zod";
 import { modelStore } from "./models.ts";
+import { checkpointIndex, compatible } from "./checkpoints.ts";
 import {
   example,
   pageSize,
@@ -65,6 +66,7 @@ function prepareStore(db: DatabaseSync) {
     "SELECT seq, body FROM checkpoints WHERE run_id=?",
   );
   function saveRun(run: Run) {
+    if (run.checkpoint) run.checkpoint.index = checkpointIndex(run);
     const body = encode(runSchema.parse(run));
     db.exec("BEGIN IMMEDIATE");
     try {
@@ -80,7 +82,12 @@ function prepareStore(db: DatabaseSync) {
     const row = pending.get(id);
     if (!row) return;
     const run = progressSchema.parse(decode(row.body));
-    if (!run.checkpoint || run.id !== id || run.events.length !== row.seq)
+    if (
+      !run.checkpoint ||
+      run.id !== id ||
+      run.events.length !== row.seq ||
+      !compatible(run)
+    )
       throw Error("Invalid checkpoint");
     run.events.push({
       type: "error",
@@ -119,6 +126,7 @@ function prepareStore(db: DatabaseSync) {
       save.run("draft", encode(flow));
     },
     checkpoint(run: Run) {
+      if (run.checkpoint) run.checkpoint.index = checkpointIndex(run);
       checkpoint.run(
         run.id,
         run.events.length,

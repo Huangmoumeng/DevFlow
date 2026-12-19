@@ -41,15 +41,22 @@ export const demo: Agent = async (
   context,
 ) => {
   await delay(600, undefined, { signal });
+  const page = task.includes("可筛选的任务列表");
   if (step.role === "condition") {
     const passed = (context?.round ?? 1) > 1;
     return JSON.stringify(
       passed
-        ? { passed, feedback: "演示复核通过，接口字段已对齐。" }
+        ? {
+            passed,
+            feedback: page
+              ? "演示复核通过，已补充失败重试。"
+              : "演示复核通过，接口字段已对齐。",
+          }
         : {
             passed,
-            feedback:
-              "演示退回，请统一使用 content 和 parentId，并补充无权限时的处理。",
+            feedback: page
+              ? "演示退回，请补充失败重试和键盘交互。"
+              : "演示退回，请统一使用 content 和 parentId，并补充无权限时的处理。",
             targets: Object.keys(upstream).slice(0, 1),
           },
     );
@@ -57,19 +64,36 @@ export const demo: Agent = async (
   if (step.format)
     return JSON.stringify({
       summary: "演示 · " + step.label,
-      items: [
-        "评论内容使用 content",
-        "parentId 为空时表示一级评论",
-        context?.feedback ?? "无权限返回 403",
-      ],
+      items: page
+        ? [
+            "筛选后显示匹配的任务",
+            "加载失败保留筛选条件",
+            "空列表显示清除筛选入口",
+          ]
+        : task.includes("用户故事")
+          ? [
+              "用户可提交有效信息，成功后显示结果",
+              "必填项为空时给出提示",
+              "无权限时返回 403，不写入数据",
+            ]
+          : [
+              "评论内容使用 content",
+              "parentId 为空时表示一级评论",
+              context?.feedback ?? "无权限返回 403",
+            ],
     });
   const samples = {
+    approval: "等待人工审批",
     plan: "验收要点：支持一级回复；仅作者或管理员可删除；无权限返回 403。",
-    web: "组件：CommentThread、ReplyForm。提交中禁用按钮；删除失败时恢复列表。",
+    web: page
+      ? "TaskList 通过筛选栏过滤任务，加载期间显示骨架屏，无结果时提供清除筛选入口。"
+      : "组件：CommentThread、ReplyForm。提交中禁用按钮；删除失败时恢复列表。",
     api: "POST /tasks/:id/comments 接收 content 与 parentId。DELETE /comments/:id 校验成员身份与作者权限。",
     review:
       "联调建议：统一 parentId 为空时的格式，补充重复提交、越权删除和父评论已删除的测试。",
-    test: "测试设计：用正常、空内容和重复提交三组输入，分别验证成功结果、表单提示和数据是否重复写入。",
+    test: page
+      ? "测试筛选无结果、接口失败和键盘操作，验证重试后保留原筛选条件。"
+      : "测试设计：用正常、空内容和重复提交三组输入，分别验证成功结果、表单提示和数据是否重复写入。",
     docs: "文档提纲：说明适用角色与前置条件，给出一次完整操作示例，列出常见失败原因和恢复步骤。",
     custom: "自定义节点已接收输入。配置模型后按提示词生成结果。",
     static: "静态检查需要先选择审查文件。",
@@ -90,7 +114,9 @@ export const demo: Agent = async (
       ? [
           "按反馈修改（演示）",
           context.feedback,
-          "修订稿使用 content 和 parentId，遇到 403 显示无权限。",
+          page
+            ? "失败时保留筛选状态，提供可用键盘触发的重试按钮。"
+            : "修订稿使用 content 和 parentId，遇到 403 显示无权限。",
         ]
       : []),
   ].join("\n\n");

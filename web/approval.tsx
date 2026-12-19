@@ -1,0 +1,188 @@
+import { useState } from "react";
+import { ClipboardCheck, Check, X, History } from "lucide-react";
+import {
+  pendingApproval,
+  forkPrefix,
+  type Run,
+  type Approval,
+} from "../shared/flow";
+import "./approval.css";
+
+export function ApprovalPanel({
+  run,
+  locked,
+  submit,
+}: {
+  run: Run;
+  locked: boolean;
+  submit: (input: Approval) => void;
+}) {
+  const [comment, setComment] = useState("");
+  const step = pendingApproval(run);
+  if (!step) return null;
+  const inputs = run.flow.links
+    .filter((edge) => edge.target === step.id)
+    .flatMap((edge) => {
+      const event = run.events.findLast((e) => e.id === edge.source);
+      if (
+        event?.type !== "done" ||
+        (edge.branch && event.branch !== edge.branch)
+      )
+        return [];
+      return [
+        {
+          id: edge.source,
+          label: run.flow.steps.find((s) => s.id === edge.source)?.label,
+          event,
+        },
+      ];
+    });
+  return (
+    <div className="approval-box">
+      <h3>
+        <ClipboardCheck size={18} />
+        等待人工审批
+      </h3>
+      <small>
+        {step.label} · 版本 {run.checkpoint!.index!.revision} · 第{" "}
+        {run.checkpoint!.attempt} 次执行
+      </small>
+      <p>{step.prompt}</p>
+      <details>
+        <summary>任务和共享约束</summary>
+        <pre>
+          {[run.flow.task, run.flow.context].filter(Boolean).join("\n")}
+        </pre>
+      </details>
+      {inputs.map(({ id, label, event }) => (
+        <details key={id}>
+          <summary>
+            核对{label} · 第 {event.round ?? 1} 轮
+          </summary>
+          <pre>
+            {event.artifact
+              ? [event.artifact.summary, ...event.artifact.items].join("\n")
+              : event.text}
+          </pre>
+        </details>
+      ))}
+      {!!run.checkpoint?.files?.length && (
+        <p>
+          继续前请在配置中重新选择原文件。
+          {run.checkpoint.files.map((f) => f.path).join("、")}
+        </p>
+      )}
+      <label>
+        审批意见
+        <textarea
+          value={comment}
+          onChange={(e) => setComment(e.target.value)}
+          maxLength={1000}
+          rows={2}
+          disabled={locked}
+          placeholder="拒绝时必填，通过后意见会传给下游"
+        />
+      </label>
+      <div className="decision-actions">
+        <button
+          className="primary"
+          disabled={locked}
+          onClick={() => submit({ choice: "approve", comment: comment.trim() })}
+        >
+          <Check />
+          通过并继续
+        </button>
+        <button
+          disabled={locked || !comment.trim()}
+          onClick={() => {
+            if (confirm("拒绝后本次运行将终止，不能续跑。确定拒绝？"))
+              submit({ choice: "reject", comment: comment.trim() });
+          }}
+        >
+          <X />
+          拒绝并结束
+        </button>
+      </div>
+    </div>
+  );
+}
+export function Versions({
+  run,
+  locked,
+  fork,
+}: {
+  run: Run;
+  locked: boolean;
+  fork: (seq: number) => void;
+}) {
+  const index = run.checkpoint?.index;
+  if (!index) return <p>旧记录未包含版本索引。</p>;
+  return (
+    <details className="versions">
+      <summary>
+        <History size={14} />
+        检查点版本 · v{index.version} · {index.entries.length} 条记录
+      </summary>
+      <p>
+        快照 {index.snapshotHash.slice(0, 12)} · 当前版本 {index.revision}
+        {run.checkpoint?.base && (
+          <>
+            <br />
+            源运行 {run.checkpoint.base.runId.slice(0, 8)} · #
+            {run.checkpoint.base.seq}
+          </>
+        )}
+      </p>
+      <p>
+        可从首次人工审批前的已提交版本另开运行。保留原记录，重新审批。
+        {index.sourceHash ? "请先按原顺序选择相同的审查文件。" : ""}
+      </p>
+      {index.entries.map((v) => {
+        const event = run.events[v.seq - v.attempt];
+        const step = run.flow.steps.find((s) => s.id === v.nodeId);
+        if (!event || !step) return null;
+        return (
+          <details key={v.seq}>
+            <summary>
+              #{v.seq}　{step.label} · 第 {v.round} 轮 ·{" "}
+              {event.type === "skip"
+                ? "跳过"
+                : event.approval?.choice === "reject"
+                  ? "已拒绝"
+                  : event.approval
+                    ? "已通过"
+                    : "已提交"}
+            </summary>
+            <small>
+              第 {v.attempt} 次执行 · 输入 {v.inputHash.slice(0, 12)} · 输出{" "}
+              {v.outputHash.slice(0, 12)}
+            </small>
+            {event.approval && (
+              <small>
+                审批时间 {new Date(event.approval.at).toLocaleString()}
+              </small>
+            )}
+            {event.text && <div className="version-text">{event.text}</div>}
+            {forkPrefix(run, v.seq) && (
+              <button
+                disabled={locked}
+                onClick={() => {
+                  if (
+                    confirm(
+                      "复用截至 #" +
+                        v.seq +
+                        " 的已提交结果，按原快照另开运行？后续模型调用可能计费。",
+                    )
+                  )
+                    fork(v.seq);
+                }}
+              >
+                从此版本另开运行
+              </button>
+            )}
+          </details>
+        );
+      })}
+    </details>
+  );
+}
