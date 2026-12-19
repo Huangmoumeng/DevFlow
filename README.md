@@ -1,5 +1,7 @@
 # DevFlow
 
+[![DevFlow CI](https://github.com/Huangmoumeng/DevFlow/actions/workflows/ci.yml/badge.svg?branch=main)](https://github.com/Huangmoumeng/DevFlow/actions/workflows/ci.yml)
+
 **基于 LangGraph 的多角色工作流编排器**，在本地运行。用 React Flow 连接角色节点，后端将画布编译成 LangGraph.js 执行图，按依赖传递需求和上游输出。
 
 [只读审查演示](#只读仓库审查) · [可验证补丁提案](#可验证补丁提案) · [简历与面试说明](docs/interview.md)
@@ -204,6 +206,8 @@ npm run eval -- --from .data/eval/live.json --adjudications review-decisions.jso
 - 设置 `OPENAI_INPUT_USD_PER_MTOK` 和 `OPENAI_OUTPUT_USD_PER_MTOK` 可估算已报告用量，每百万 token 的单位为美元。服务商缺少用量时不估算该节点。估算不包含缓存折扣或服务商未报告的请求费用。
 
 ### 工程测试
+
+推送到 `main` 或提交拉取请求时，[DevFlow CI](.github/workflows/ci.yml) 在 Ubuntu 和 Node.js 24 上并行运行两项任务。`verification` 运行自动化测试、离线评测、构建及构建产物测试。`smoke` 使用 Chrome 验证浏览器流程。两项任务均无需真实模型密钥。
 
 - `npm run test:dist` 在构建后用临时目录和随机端口验证跨目录启动、静态资源、API、数据库及运行历史。另一个测试强制终止运行中的服务，重启后通过续跑接口验证已提交的节点不会再发起调用。
 - 开发测试先使用完整的 `npm ci` 安装依赖。`npm test` 包含 [API 集成测试](server/api.test.ts)，用本地假模型验证错误分类、日志脱敏、节点中止和恢复，无需真实密钥。
