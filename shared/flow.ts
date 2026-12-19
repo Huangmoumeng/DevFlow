@@ -1,6 +1,7 @@
 import { citationSchema, manifestSchema, reviewSchema } from "./repository.ts";
 import { runMetricsSchema } from "./metrics.ts";
 import { z } from "zod";
+import { toolCallSchema, toolReceiptSchema } from "./tools.ts";
 
 export const nodeIdSchema = z.string().regex(/^n[a-z0-9-]{1,50}$/);
 const id = nodeIdSchema;
@@ -39,7 +40,15 @@ export const flowSchema = z.object({
           "static",
           "condition",
           "approval",
+          "toolPlan",
+          "tool",
         ]),
+        script: z
+          .string()
+          .min(1)
+          .max(8000)
+          .refine((s) => !!s.trim())
+          .optional(),
         maxRevisions: z.number().int().min(0).max(3).optional(),
         format: z.literal("artifact").optional(),
         includeAncestors: z.boolean().optional(),
@@ -68,7 +77,12 @@ export const staticStep: Step = {
 };
 
 export function modelRole(step: Step) {
-  return step.role !== "static" && step.role !== "approval";
+  return (
+    step.role !== "static" &&
+    step.role !== "approval" &&
+    step.role !== "tool" &&
+    !(step.role === "toolPlan" && step.script !== undefined)
+  );
 }
 export function hasModelSteps(flow: Flow) {
   return flow.steps.some(modelRole);
@@ -96,11 +110,19 @@ export const runEventSchema = z
   .object({
     type: z.enum(["start", "done", "skip", "pause", "error", "finish"]),
     approval: approvalFields
-      .extend({ at: z.number().int().nonnegative() })
+      .extend({
+        at: z.number().int().nonnegative(),
+        callHash: z
+          .string()
+          .regex(/^[0-9a-f]{64}$/)
+          .optional(),
+      })
       .optional(),
     round: z.number().int().min(1).max(4).optional(),
     decision: decisionSchema.optional(),
     artifact: artifactSchema.optional(),
+    call: toolCallSchema.optional(),
+    receipt: toolReceiptSchema.optional(),
     branch: branchSchema.optional(),
     id: id.optional(),
     text: z.string().optional(),
@@ -378,6 +400,29 @@ export function validateGraph(flow: Flow) {
     list.push(source);
   }
   for (const step of flow.steps) {
+    if (step.script !== undefined && step.role !== "toolPlan")
+      throw Error("脚本仅可配置在工具请求节点");
+    if (
+      (step.role === "tool" || step.role === "toolPlan") &&
+      (step.format ||
+        step.includeAncestors ||
+        (!modelRole(step) && step.modelId))
+    )
+      throw Error("工具参数或模型配置无效");
+    if (step.role === "tool") {
+      const before = parents.get(step.id)!;
+      const request = parents.get(before[0]);
+      if (
+        before.length !== 1 ||
+        steps.get(before[0])?.role !== "approval" ||
+        request?.length !== 1 ||
+        steps.get(request[0])?.role !== "toolPlan" ||
+        flow.links.filter((l) => l.source === before[0]).length !== 1
+      )
+        throw Error(
+          "执行工具需要依次连接「工具请求 → 人工审批 → 执行工具」，审批出口必须独占",
+        );
+    }
     if (
       step.role === "approval" &&
       (step.modelId || step.format || step.includeAncestors)
@@ -406,6 +451,8 @@ export function validateGraph(flow: Flow) {
           parent.role === "static" ||
           parent.role === "condition" ||
           parent.role === "approval" ||
+          parent.role === "tool" ||
+          parent.role === "toolPlan" ||
           flow.links.some((e) => e.source === source && e.target !== step.id)
         )
           throw Error("启用反馈时，直接上游必须是只连接到此条件的普通角色节点");

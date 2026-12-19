@@ -21,10 +21,168 @@ import {
 import { createApp } from "./app.ts";
 import { verifiedPatchSchema } from "../shared/patch.ts";
 import { catalogSchema } from "../shared/models.ts";
-import { feedbackFlow, templates } from "../shared/templates.ts";
+import { feedbackFlow, templates, toolFlow } from "../shared/templates.ts";
 import type { AgentContext } from "./runtime.ts";
 
 const flow = { task: "API test", steps: [example.steps[0]], links: [] };
+
+test("tool planning rejects ordinary text, unknown tools, extra arguments and parallel requests before approval", async (t) => {
+  const tool = (name: string, args: object = {}) => ({
+    id: crypto.randomUUID(),
+    type: "function",
+    function: { name, arguments: JSON.stringify(args) },
+  });
+  let requested: ReturnType<typeof tool>[] = [];
+  const api = await setup(t, (req, res) => {
+    req.resume();
+    if (!requested.length) return reply(res, '{"name":"text_stats"}');
+    res.setHeader("Content-Type", "application/json");
+    res.end(
+      JSON.stringify({
+        id: "fake",
+        model: "local",
+        object: "chat.completion",
+        choices: [
+          {
+            index: 0,
+            finish_reason: "tool_calls",
+            message: {
+              role: "assistant",
+              content: null,
+              tool_calls: requested,
+            },
+          },
+        ],
+      }),
+    );
+  });
+  for (requested of [
+    [],
+    [tool("other")],
+    [tool("check_json", { value: 42 })],
+    [tool("text_stats"), tool("text_stats")],
+  ]) {
+    const run = await readRun(await api.request("runs", "POST", toolFlow));
+    assert.equal(run.terminal.type, "failed");
+    assert.equal(run.events.at(-1)?.code, "invalid_tool");
+    assert.equal(
+      run.events.some((e) => e.receipt || e.call || e.type === "pause"),
+      false,
+    );
+  }
+});
+
+test("sandbox timeout is attributed to the worker node; rejection never starts it", async (t) => {
+  const api = await setup(t);
+  const flow = structuredClone(toolFlow);
+  flow.steps[0].script = "while (true) {}";
+  for (const choice of ["reject", "approve"]) {
+    await readRun(await api.request("runs", "POST", flow));
+    const [run] = await api.history();
+    const result = await readRun(
+      await api.request("runs/" + run.id + "/approval", "POST", {
+        ...approve(run),
+        choice,
+      }),
+    );
+    if (choice === "reject") {
+      assert.equal(result.terminal.type, "saved");
+      assert.equal(
+        result.events.some((e) => e.id === "n3"),
+        false,
+      );
+    } else {
+      assert.equal(result.terminal.type, "failed");
+      assert.equal(result.events.at(-1)?.code, "sandbox_timeout");
+      assert.equal(result.events.at(-1)?.nodeId, "n3");
+    }
+    assert.equal(
+      result.events.some((e) => e.receipt),
+      false,
+    );
+  }
+});
+
+test("native model tool calls require approval, persist across restart and audit only one execution", async (t) => {
+  let calls = 0;
+  let tools: string[] = [];
+  const api = await setup(t, async (req, res) => {
+    let raw = "";
+    for await (const chunk of req) raw += chunk;
+    calls++;
+    tools = JSON.parse(raw).tools.map(
+      (e: { function: { name: string } }) => e.function.name,
+    );
+    res.setHeader("Content-Type", "application/json");
+    res.end(
+      JSON.stringify({
+        id: "fake",
+        model: "local",
+        object: "chat.completion",
+        choices: [
+          {
+            index: 0,
+            finish_reason: "tool_calls",
+            message: {
+              role: "assistant",
+              content: null,
+              tool_calls: [
+                {
+                  id: "one",
+                  type: "function",
+                  function: {
+                    name: "run_javascript",
+                    arguments: JSON.stringify({
+                      code: "return [input.task,6*7]",
+                    }),
+                  },
+                },
+              ],
+            },
+          },
+        ],
+      }),
+    );
+  });
+  const paused = await readRun(await api.request("runs", "POST", toolFlow));
+  assert.equal(paused.terminal.type, "paused");
+  assert.deepEqual(tools, ["text_stats", "check_json", "run_javascript"]);
+  assert.equal(
+    paused.events.some((e) => e.receipt),
+    false,
+  );
+  assert.equal(paused.events.find((e) => e.call)?.call?.name, "run_javascript");
+  await api.restart();
+  const [run] = await api.history();
+  const route = "runs/" + run.id;
+  const body = approve(run);
+  await assertApiError(
+    await api.request(route + "/approval", "POST", {
+      ...body,
+      code: "return 0",
+    }),
+    400,
+  );
+  const done = await savedEvents(
+    await api.request(route + "/approval", "POST", body),
+  );
+  const result = done.find((e) => e.receipt)!;
+  assert.deepEqual(JSON.parse(result.text!), [toolFlow.task, 42]);
+  assert.equal(done[0].approval?.callHash, result.receipt?.callHash);
+  assert.equal(calls, 1);
+  await assertApiError(
+    await api.request(route + "/approval", "POST", body),
+    409,
+  );
+  assert.deepEqual(
+    await savedEvents(await api.request(route + "/events?attempt=2")),
+    done,
+  );
+  assert.equal(
+    (await api.history())[0].events.filter((e) => e.receipt).length,
+    1,
+  );
+});
 
 const approvalFlow = templates.find((t) => t.name === "需求与验收")!.flow;
 test("fork at a historical version reuses only the prefix, never copies approvals or overwrites the original", async (t) => {

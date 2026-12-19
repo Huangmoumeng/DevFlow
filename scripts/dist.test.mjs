@@ -126,6 +126,44 @@ test("compiled service starts outside the project with only dist and installed d
     });
     assert.match(await run.text(), /"type":"saved"/);
     assert.equal((await (await get("/api/runs")).json()).length, 1);
+    // The worker is loaded dynamically and must be present in the compiled distribution.
+    const post = async (path, body) =>
+      (
+        await fetch(url + "/api/runs" + path, {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify(body),
+          signal: AbortSignal.timeout(10000),
+        })
+      ).text();
+    const steps = ["toolPlan", "approval", "tool"].map((role, i) => ({
+      id: "n" + (i + 1),
+      role,
+      label: role,
+      prompt: "test",
+      position: { x: 0, y: i * 175 },
+      ...(i === 0 ? { script: "return 42" } : {}),
+    }));
+    const pause = await post("", {
+      task: "test",
+      steps,
+      links: [
+        { source: "n1", target: "n2" },
+        { source: "n2", target: "n3" },
+      ],
+    });
+    assert.match(pause, /"type":"paused"/);
+    const [record] = await (await get("/api/runs")).json();
+    const done = await post("/" + record.id + "/approval", {
+      attempt: record.checkpoint.attempt,
+      revision: record.checkpoint.index.revision,
+      nodeId: "n2",
+      choice: "approve",
+      comment: "",
+    });
+    assert.match(done, /"receipt":\{"name":"run_javascript"/);
+    assert.match(done, /"text":"42"/);
+    assert.match(done, /"type":"saved"/);
   } finally {
     if (server.exitCode === null) server.kill();
     await exit;

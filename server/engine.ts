@@ -15,6 +15,8 @@ import { setTimeout as delay } from "node:timers/promises";
 import { z } from "zod";
 import type { ModelMetrics } from "../shared/metrics.ts";
 import type { Step } from "../shared/flow.ts";
+import { sampleScript, toolCallSchema } from "../shared/tools.ts";
+import { toolDefinitions } from "./tools.ts";
 
 type Results = Record<string, string>;
 const providerUsage = z.object({
@@ -41,6 +43,10 @@ export const demo: Agent = async (
   context,
 ) => {
   await delay(600, undefined, { signal });
+  if (step.role === "toolPlan")
+    return JSON.stringify({ name: "run_javascript", code: sampleScript });
+  if (step.role === "tool")
+    throw new ExecutionFailure("tool_approval", step.id);
   const page = task.includes("可筛选的任务列表");
   if (step.role === "condition") {
     const passed = (context?.round ?? 1) > 1;
@@ -125,7 +131,7 @@ export const demo: Agent = async (
 export function demoAgent(files?: Repository): Agent {
   if (!files) return demo;
   return async (step, ...args) =>
-    step.role === "condition" || step.format
+    step.role === "condition" || step.role === "toolPlan" || step.format
       ? demo(step, ...args)
       : step.role === "static"
         ? staticReview(files, step.id)
@@ -145,7 +151,9 @@ export function modelAgent(
       return staticReview(repository, step.id);
     }
     if (metrics) metrics.model = env.OPENAI_MODEL || "gpt-4.1-mini";
-    const reviewing = repository && step.role !== "condition" && !step.format;
+    const planning = step.role === "toolPlan";
+    const reviewing =
+      repository && !planning && step.role !== "condition" && !step.format;
     const contract =
       step.role === "condition"
         ? '只返回 JSON {"passed":false,"feedback":"说明原因及具体修改意见","targets":["直接上游ID"]}。审核最新上游结果。通过时 passed 为 true 且 targets 为空。未通过时 targets 仅可选 context.candidates 的键，空数组表示全部。feedback 始终非空，最多2000字。'
@@ -157,6 +165,9 @@ export function modelAgent(
       step.label +
       "。请用中文作答。只输出方案或代码草案，不能声称已运行代码。" +
       step.prompt +
+      (planning
+        ? "\n仅提出一次工具调用，等待人工批准。脚本使用同步 JavaScript 函数体和 return，不可访问文件或网络。input.task 和 input.context 为字符串，input.upstream 为按节点 ID 索引的文本。"
+        : "") +
       (context?.feedback
         ? "\n结合 context.previous 和 context.feedback 完成本轮修订或复核，输出完整结果。"
         : "") +
@@ -174,6 +185,7 @@ export function modelAgent(
       step.id,
       signal,
       metrics,
+      planning,
     );
     return reviewing ? parseReview(repository, text, step.id, metrics) : text;
   };
@@ -189,6 +201,7 @@ export function modelCompletion(env: NodeJS.ProcessEnv) {
     nodeId: string,
     signal: AbortSignal,
     metrics?: ModelMetrics,
+    planning = false,
   ) => {
     const configuredTemperature = env.OPENAI_TEMPERATURE?.trim();
     const model = new ChatOpenAI({
@@ -248,7 +261,16 @@ export function modelCompletion(env: NodeJS.ProcessEnv) {
             ["human", JSON.stringify(input)],
           ],
         ],
-        { signal: requestSignal },
+        {
+          signal: requestSignal,
+          ...(planning
+            ? {
+                tools: toolDefinitions,
+                tool_choice: "required" as const,
+                parallel_tool_calls: false,
+              }
+            : {}),
+        },
       );
       const reply = generations[0]?.[0];
       if (
@@ -256,6 +278,28 @@ export function modelCompletion(env: NodeJS.ProcessEnv) {
         reply?.generationInfo?.normalized_finish_reason === "length"
       )
         throw new ExecutionFailure("truncated", nodeId);
+      if (planning) {
+        const message = z
+          .object({
+            tool_calls: z
+              .array(
+                z.object({
+                  name: z.string(),
+                  args: z.record(z.string(), z.unknown()),
+                }),
+              )
+              .length(1),
+            invalid_tool_calls: z.array(z.unknown()).max(0).optional(),
+          })
+          .safeParse(reply && "message" in reply ? reply.message : undefined);
+        if (!message.success)
+          throw new ExecutionFailure("invalid_tool", nodeId);
+        const { name, args } = message.data.tool_calls[0];
+        const call = toolCallSchema.safeParse({ ...args, name });
+        if (!call.success || Object.hasOwn(args, "name"))
+          throw new ExecutionFailure("invalid_tool", nodeId);
+        return JSON.stringify(call.data);
+      }
       if (typeof reply?.text !== "string" || !reply.text.trim())
         throw new ExecutionFailure("empty_response", nodeId);
       return reply.text;

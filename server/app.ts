@@ -5,6 +5,7 @@ import { indexSources, type Repository } from "./repository.ts";
 import express, { type ErrorRequestHandler, type Response } from "express";
 import { openStore } from "./store.ts";
 import { compatible, manifestHash } from "./checkpoints.ts";
+import { callHash } from "./tools.ts";
 import { modelsRouter } from "./models.ts";
 import {
   acknowledgement,
@@ -278,11 +279,9 @@ export function createApp(env: NodeJS.ProcessEnv = process.env) {
       index.revision !== revision ||
       !compatible(original)
     )
-      return res
-        .status(409)
-        .json({
-          error: "版本已更新或不可复用，请选择首次人工审批前的节点结果",
-        });
+      return res.status(409).json({
+        error: "版本已更新或不可复用，请选择首次人工审批前的节点结果",
+      });
     if (defaultModeChanged(original, mode))
       return res
         .status(409)
@@ -350,10 +349,19 @@ export function createApp(env: NodeJS.ProcessEnv = process.env) {
         });
       if (decision) {
         const { nodeId, choice, comment } = decision;
+        const source = run.flow.links.find((l) => l.target === nodeId)?.source;
+        const call = run.events.findLast(
+          (e) => e.id === source && e.type === "done",
+        )?.call;
         run.events.push({
           type: "done",
           id: nodeId,
-          approval: { choice, comment, at: Date.now() },
+          approval: {
+            choice,
+            comment,
+            at: Date.now(),
+            callHash: call ? callHash(call) : undefined,
+          },
           text:
             (choice === "approve" ? "审批通过" : "审批拒绝") +
             (comment ? " · " + comment : ""),

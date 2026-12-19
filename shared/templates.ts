@@ -29,6 +29,16 @@ export const nodePresets: Record<Role, Preset> = {
       "将需求与上游结果整理成简洁的 Markdown 文档。列出使用条件、操作步骤、示例和常见错误，把未经验证的信息标为待确认。",
   },
   static: preset(staticStep, "本地解析 JS/TS，需要选择文件"),
+  toolPlan: {
+    label: "工具请求",
+    description: "由模型选工具，或手写同步脚本",
+    prompt: "根据需求提出一次工具调用，使用可核对的输入并返回简洁的结果。",
+  },
+  tool: {
+    label: "执行工具",
+    description: "执行已获批准的工具请求",
+    prompt: "仅执行人工批准的工具与参数。",
+  },
   approval: {
     label: "人工审批",
     description: "暂停并保存，等待用户通过或拒绝",
@@ -153,7 +163,7 @@ function design(role: "web" | "api") {
   plan.format = "artifact";
   gate.label = web ? "页面验收" : "接口验收";
   gate.prompt = web
-    ? "审核筛选、加载、空数据、失败重试与键盘交互是否齐全。"
+    ? "基于当前需求审核页面功能、加载、空数据、失败重试与键盘交互是否齐全。"
     : "审核字段、权限、幂等和错误响应能否支持前后端联调。";
   gate.includeAncestors = true;
   gate.maxRevisions = 2;
@@ -192,7 +202,16 @@ Object.assign(fullStack.steps[5], {
   prompt:
     "根据接口契约、前后端方案及审查意见汇总交付草案，明确列出尚未验证或解决的问题。",
 });
+export const toolFlow = staged(
+  "使用 JavaScript 统计任务长度和直接上游的数量，返回 JSON。",
+  ["toolPlan"],
+  ["approval"],
+  ["tool"],
+);
+toolFlow.steps[1].prompt =
+  "请核对工具名称、参数及脚本。确认后才会执行，结果可供下游读取。";
 export const templates = [
+  { name: "沙箱工具调用", flow: toolFlow },
   {
     name: "需求与验收",
     flow: humanReview(

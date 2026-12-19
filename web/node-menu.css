@@ -1,0 +1,104 @@
+.node-menu {
+  position: fixed;
+  z-index: 15;
+  width: min(292px, calc(100vw - 20px));
+  max-height: calc(100dvh - 20px);
+  overflow: auto;
+  background: white;
+  border: 1px solid var(--border);
+  border-radius: 14px;
+  box-shadow: 0 12px 36px #1a285526;
+  padding: 10px;
+}
+.node-menu .line {
+  margin: 0 2px 0 9px;
+}
+.node-menu strong {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.node-menu button {
+  border: none;
+}
+.node-menu > button {
+  width: 100%;
+  justify-content: flex-start;
+  gap: 10px;
+  padding: 8px 10px;
+}
+.node-menu button small {
+  margin: 0 0 0 auto;
+}
+.node-menu p {
+  margin: 6px 10px;
+}
+.node-menu > button svg {
+  color: var(--accent);
+}
+.node-menu .remove,
+.node-menu .remove svg {
+  color: #bb3f3c;
+}
+.node-menu .remove {
+  border-top: 1px solid #edf0f6;
+  margin-top: 6px;
+}
+.node-menu .remove:hover {
+  background: #fff0f1;
+}
+.symbol.toolPlan,
+.symbol.tool {
+  background: #e3f4f7;
+  color: #00798b;
+}
+.script-editor {
+  font:
+    12px/1.6 Consolas,
+    monospace;
+  white-space: pre;
+  overflow: auto;
+  tab-size: 2;
+}
+.tool-proposal pre {
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  background: white;
+}
+.tool-proposal {
+  background: #fff;
+  border: 1px solid #eadbb7;
+  border-radius: 9px;
+  padding: 8px;
+  margin: 8px 0;
+}
+.tool-proposal b {
+  font-size: 13px;
+}
+.tool-audit {
+  color: #00795b;
+  font-size: 12px;
+}
+.tool-mode select {
+  width: 100%;
+  margin-top: 8px;
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  color: inherit;
+  padding: 9px;
+  background: white;
+}
+.edit-toast {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  padding: 10px 14px;
+  border-radius: 10px;
+  color: white;
+}
+.edit-toast button {
+  background: none;
+  border: 0;
+  padding: 2px;
+  color: #dad7ff;
+}

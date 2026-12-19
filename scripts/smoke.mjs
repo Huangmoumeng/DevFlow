@@ -141,7 +141,7 @@ try {
   await page.getByText("演示模式").waitFor();
   await page.getByText("添加节点").click();
   const shelf = page.locator(".library-panel");
-  assert.equal(await shelf.locator(".library-node").count(), 10);
+  assert.equal(await shelf.locator(".library-node").count(), 12);
   if (process.env.NODE_SCREENSHOT)
     await page.screenshot({ path: process.env.NODE_SCREENSHOT });
   await shelf.getByRole("button", { name: "添加自定义任务" }).click();
@@ -162,6 +162,7 @@ try {
   await page.getByLabel("测试设计的模型").waitFor();
   assert.equal(await page.getByLabel("节点名称").inputValue(), "测试设计");
   await page.getByLabel("删除节点").click();
+  await page.getByLabel("关闭提示", { exact: true }).click();
   const openTemplates = () =>
     page.getByRole("button", { name: "流程模板", exact: true }).click();
   await openTemplates();
@@ -186,6 +187,40 @@ try {
   await shelf.getByLabel("使用全栈功能开发").click();
   assert.equal(await page.locator(".card").count(), 6);
   assert.equal(await page.getByLabel("人工审批的模型").count(), 0);
+  await page.waitForTimeout(350);
+  const rightClick = async (label) =>
+    page
+      .locator(".card strong")
+      .filter({ hasText: label })
+      .first()
+      .click({ button: "right" });
+  await rightClick("前端开发");
+  const menu = page.getByRole("dialog", { name: "节点操作" });
+  await menu.waitFor();
+  if (process.env.MENU_SCREENSHOT)
+    await page.screenshot({ path: process.env.MENU_SCREENSHOT });
+  assert.equal(await menu.getByLabel("替换为本地静态检查").isDisabled(), true);
+  await menu.getByLabel("替换为前端页面开发").click();
+  assert.equal(await page.locator(".card").count(), 10);
+  await page.getByText("撤销", { exact: true }).click();
+  assert.equal(await page.locator(".card").count(), 6);
+  await rightClick("前端开发");
+  await menu.getByLabel("替换为前端页面开发").click();
+  assert.equal(await page.locator(".card").count(), 10);
+  await page.locator(".card.gate").waitFor();
+  await page.waitForTimeout(350);
+  await page.getByText("保存", { exact: true }).click();
+  await page.getByText("工作流已保存").waitFor();
+  await page.reload();
+  await page.getByLabel("页面验收的模型").waitFor();
+  await page.waitForTimeout(350);
+  if (process.env.REPLACED_SCREENSHOT)
+    await page.screenshot({ path: process.env.REPLACED_SCREENSHOT });
+  await rightClick("后端开发");
+  await menu.getByText("删除节点").click();
+  assert.equal(await page.locator(".card").count(), 9);
+  await page.getByText("撤销", { exact: true }).click();
+  assert.equal(await page.locator(".card").count(), 10);
   page.once("dialog", (d) => d.accept());
   await page.getByLabel("恢复示例").click();
   assert.equal(await page.locator(".card").count(), 4);
@@ -567,6 +602,21 @@ try {
   await historyBox.getByText("拒绝并结束").click();
   await page.getByText("审批已拒绝 · 运行已结束").waitFor();
   assert.equal(await page.locator(".card.declined").count(), 1);
+  await openTemplates();
+  page.once("dialog", (d) => d.accept());
+  await shelf.getByLabel("使用沙箱工具调用").click();
+  await page.getByLabel("请求来源").selectOption("manual");
+  await page
+    .getByLabel("沙箱脚本", { exact: false })
+    .fill("return { sum: 40 + 2 };");
+  await page.getByText("运行工作流", { exact: true }).click();
+  await box.locator("pre").filter({ hasText: "40 + 2" }).waitFor();
+  if (process.env.SANDBOX_SCREENSHOT)
+    await page.screenshot({ path: process.env.SANDBOX_SCREENSHOT });
+  await box.getByText("通过并继续").click();
+  await page.getByText("续跑完成 · 已更新原记录").waitFor();
+  await page.locator("aside .tool-audit").waitFor();
+  await page.locator("aside pre").filter({ hasText: '"sum":42' }).waitFor();
   // A model review must ask before sending any source, including repeat runs.
   await page.route("**/api/flow", async (route) => {
     const response = await route.fetch();
@@ -601,7 +651,7 @@ try {
   assert.equal(requests, 1);
   assert.deepEqual(errors, []);
   console.log(
-    "PASS · approval, pause, version fork, rejection, branching, revisions, shared context, node library, workflow templates, model settings, per-node selection, connections, edit, persistence, execution, pagination, failed save, interrupted nodes, SSE reattach, cancel, manual resume, read-only review, static analysis, source verification, model consent, patch approval and Git validation",
+    "PASS · template replacement, delete/undo, approved sandbox execution, approval, pause, version fork, rejection, branching, revisions, shared context, node library, workflow templates, model settings, per-node selection, connections, edit, persistence, execution, pagination, failed save, interrupted nodes, SSE reattach, cancel, manual resume, read-only review, static analysis, source verification, model consent, patch approval and Git validation",
   );
 } finally {
   await browser?.close();

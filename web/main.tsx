@@ -1,5 +1,8 @@
 import { RepositoryPicker, CitationView, emptySelection } from "./repository";
 import { PatchButton } from "./patch";
+import { NodeMenu } from "./node-menu";
+import { deleteStep } from "../shared/replace";
+import { sampleScript, toolNames } from "../shared/tools";
 import { ApprovalPanel, Versions } from "./approval";
 import { OutputSettings, RoundResults } from "./feedback";
 import { Library, icons, dragType } from "./library";
@@ -121,6 +124,8 @@ const names = {
   static: "本地 JS/TS",
   custom: "Custom",
   condition: "条件分支",
+  toolPlan: "工具请求",
+  tool: "本地执行",
   approval: "人工确认",
 };
 type CardNode = Node<
@@ -238,6 +243,13 @@ function Studio() {
   const [resumed, setResumed] = useState<number | null>(null);
   const [events, setEvents] = useState<RunEvent[]>([]);
   const [notice, say] = useState("");
+  const [menu, setMenu] = useState<{ id: string; x: number; y: number }>();
+  const [undo, setUndo] = useState<{
+    flow: Flow;
+    id: string;
+    message: string;
+    after: string;
+  }>();
   const [history, setHistory] = useState<HistoryPage | null>(null);
   const [paging, setPaging] = useState(false);
   const [tab, setTab] = useState<"config" | "result">("config");
@@ -357,6 +369,29 @@ function Studio() {
           : { ...n, data: { step: { ...n.data.step, ...fields } } },
       ),
     );
+  }
+  function signature(f: Flow) {
+    return JSON.stringify([
+      f.task,
+      f.context,
+      f.steps,
+      f.links.map((l) => [l.source, l.target, l.branch]),
+    ]);
+  }
+  function changeCanvas(next: Flow, id: string, message: string) {
+    setUndo({ flow, id: active, message, after: signature(next) });
+    setMenu(undefined);
+    setNodes(asNodes(next));
+    setEdges(asEdges(next));
+    select(id);
+    setTab("config");
+    say(message);
+    fit();
+  }
+  function removeCurrent() {
+    if (locked || nodes.length <= 1) return;
+    const next = deleteStep(flow, active);
+    changeCanvas(next, next.steps[0].id, "已删除节点和相关连线");
   }
   function insert(block: Flow) {
     const next = insertTemplate(flow, block);
@@ -649,6 +684,12 @@ function Studio() {
               </small>
             )}
           </summary>
+          {e?.receipt && (
+            <p className="tool-audit">
+              {toolNames[e.receipt.name]} · {Math.round(e.receipt.durationMs)}{" "}
+              ms · {e.receipt.bytes} B · 请求 {e.receipt.callHash.slice(0, 10)}
+            </p>
+          )}
           <RoundResults
             flow={f}
             events={list.filter((item) => item.id === step.id)}
@@ -777,7 +818,11 @@ function Studio() {
               });
               add(role as Role, {
                 x: x - 125,
-                y: y - (role === "static" ? 40 : 56),
+                y:
+                  y -
+                  (role === "static" || role === "tool" || role === "approval"
+                    ? 40
+                    : 56),
               });
             }}
             nodes={nodes.map((n) => ({
@@ -807,7 +852,17 @@ function Studio() {
             onBeforeDelete={async ({ nodes: removed }) =>
               removed.length < nodes.length
             }
-            deleteKeyCode={locked ? null : ["Backspace", "Delete"]}
+            deleteKeyCode={locked || menu ? null : ["Backspace", "Delete"]}
+            onNodeContextMenu={(e, n) => {
+              e.preventDefault();
+              if (locked) return;
+              select(n.id);
+              setTab("config");
+              setNodes((ns) =>
+                ns.map((x) => ({ ...x, selected: x.id === n.id })),
+              );
+              setMenu({ id: n.id, x: e.clientX, y: e.clientY });
+            }}
             onNodeDragStop={(_, n) => {
               select(n.id);
               setTab("config");
@@ -833,7 +888,7 @@ function Studio() {
             <Controls showInteractive={false} />
           </ReactFlow>
           <div className="hint">
-            <ArrowDown size={14} /> 从下方圆点拖出连线 · 选中后按 Delete 删除
+            <ArrowDown size={14} /> 拖动圆点连线 · 右键节点替换或删除
           </div>
         </section>
         <aside>
@@ -918,15 +973,7 @@ function Studio() {
                         disabled={locked || nodes.length === 1}
                         title="删除节点"
                         aria-label="删除节点"
-                        onClick={() => {
-                          setEdges((es) =>
-                            es.filter(
-                              (e) => e.source !== active && e.target !== active,
-                            ),
-                          );
-                          setNodes((ns) => ns.filter((n) => n.id !== active));
-                          select(nodes.find((n) => n.id !== active)!.id);
-                        }}
+                        onClick={removeCurrent}
                       >
                         <Trash2 />
                       </button>
@@ -940,7 +987,63 @@ function Studio() {
                         onChange={(e) => edit({ label: e.target.value })}
                       />
                     </label>
-                    {current.role === "approval" ? (
+                    {current.role === "toolPlan" && (
+                      <>
+                        <label className="tool-mode">
+                          请求来源
+                          <select
+                            disabled={locked}
+                            value={
+                              current.script !== undefined ? "manual" : "agent"
+                            }
+                            onChange={(e) =>
+                              edit({
+                                script:
+                                  e.target.value === "manual"
+                                    ? sampleScript
+                                    : undefined,
+                                modelId: undefined,
+                              })
+                            }
+                          >
+                            <option value="agent">
+                              模型选择工具 / 本地演示
+                            </option>
+                            <option value="manual">手写 JavaScript</option>
+                          </select>
+                        </label>
+                        <p>
+                          连接「工具请求 → 人工审批 →
+                          执行工具」。模型需支持函数调用，可选择文本统计、JSON
+                          校验或同步脚本。未配置时使用示例脚本。
+                        </p>
+                      </>
+                    )}
+                    {current.role === "tool" ? (
+                      <p>
+                        仅接受已审批的工具请求。脚本在独立的 QuickJS
+                        环境运行，不能访问文件、终端或网络，结果会传给下游。
+                      </p>
+                    ) : current.role === "toolPlan" &&
+                      current.script !== undefined ? (
+                      <label>
+                        沙箱脚本
+                        <textarea
+                          className="script-editor"
+                          disabled={locked}
+                          spellCheck={false}
+                          maxLength={8000}
+                          rows={9}
+                          value={current.script}
+                          onChange={(e) => edit({ script: e.target.value })}
+                        />
+                        <p>
+                          使用 input.task、input.context 和 input.upstream。用
+                          return 返回 JSON 可表示的值。执行上限 250 ms，输出限 8
+                          KiB。
+                        </p>
+                      </label>
+                    ) : current.role === "approval" ? (
                       <>
                         <label>
                           审批说明
@@ -1002,12 +1105,14 @@ function Studio() {
                             onChange={(e) => edit({ prompt: e.target.value })}
                           />
                         </label>
-                        <OutputSettings
-                          step={current}
-                          flow={flow}
-                          locked={locked}
-                          update={edit}
-                        />
+                        {current.role !== "toolPlan" && (
+                          <OutputSettings
+                            step={current}
+                            flow={flow}
+                            locked={locked}
+                            update={edit}
+                          />
+                        )}
                       </>
                     )}
                   </>
@@ -1085,11 +1190,45 @@ function Studio() {
           }}
         />
       )}
-      {notice && (
-        <button className="toast" onClick={() => say("")}>
+      {menu && current && menu.id === current.id && !locked && (
+        <NodeMenu
+          point={menu}
+          node={current}
+          flow={flow}
+          close={() => setMenu(undefined)}
+          remove={removeCurrent}
+          apply={(next, id, name) =>
+            changeCanvas(next, id, "已替换为「" + name + "」")
+          }
+        />
+      )}
+      {notice &&
+      undo &&
+      undo.message === notice &&
+      undo.after === signature(flow) &&
+      !locked ? (
+        <div className="toast edit-toast">
           {notice}
-          <X />
-        </button>
+          <button
+            onClick={() => {
+              load(undo.flow);
+              select(undo.id);
+              setUndo(undefined);
+            }}
+          >
+            撤销
+          </button>
+          <button aria-label="关闭提示" onClick={() => say("")}>
+            <X />
+          </button>
+        </div>
+      ) : (
+        notice && (
+          <button className="toast" onClick={() => say("")}>
+            {notice}
+            <X />
+          </button>
+        )
       )}
       {history && (
         <div className="mask" onClick={() => setHistory(null)}>

@@ -9,5 +9,5 @@
     "moduleResolution": "NodeNext",
     "types": ["node"]
   },
-  "include": ["server/index.ts"]
+  "include": ["server/index.ts","server/sandbox-worker.ts"]
 }

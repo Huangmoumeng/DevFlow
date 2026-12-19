@@ -1,4 +1,9 @@
 const messages = {
+  invalid_tool: "工具名称或参数无效，只允许一次已登记的工具调用",
+  tool_approval: "缺少与工具请求匹配的人工审批，已阻止执行",
+  tool_size: "工具输入或输出超出限制，请缩短内容",
+  sandbox_timeout: "沙箱执行超时，已中止",
+  sandbox_error: "沙箱执行失败，请检查同步脚本、返回值及内存用量",
   invalid_output:
     "结构化输出不符合约定，请检查 JSON 字段、反馈与目标节点后重试",
   cancelled: "运行已取消",
@@ -29,7 +34,10 @@ export function classifyFailure(
   signal: AbortSignal,
   nodeId?: string,
 ): ExecutionFailure {
-  if (error instanceof ExecutionFailure) return error;
+  if (error instanceof ExecutionFailure)
+    return nodeId && !error.nodeId
+      ? new ExecutionFailure(error.code, nodeId)
+      : error;
   if (signal.aborted)
     return new ExecutionFailure(
       signal.reason?.name === "TimeoutError" ? "timeout" : "cancelled",

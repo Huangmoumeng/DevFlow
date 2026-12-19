@@ -7,6 +7,7 @@ import {
   type Approval,
 } from "../shared/flow";
 import "./approval.css";
+import { toolNames } from "../shared/tools";
 
 export function ApprovalPanel({
   run,
@@ -54,18 +55,42 @@ export function ApprovalPanel({
           {[run.flow.task, run.flow.context].filter(Boolean).join("\n")}
         </pre>
       </details>
-      {inputs.map(({ id, label, event }) => (
-        <details key={id}>
-          <summary>
-            核对{label} · 第 {event.round ?? 1} 轮
-          </summary>
-          <pre>
-            {event.artifact
-              ? [event.artifact.summary, ...event.artifact.items].join("\n")
-              : event.text}
-          </pre>
-        </details>
-      ))}
+      {inputs.map(({ id, label, event }) =>
+        event.call ? (
+          <div className="tool-proposal" key={id}>
+            <b>{toolNames[event.call.name]}</b>
+            {event.call.name === "run_javascript" && (
+              <pre>{event.call.code}</pre>
+            )}
+            <p>
+              输入为任务、共享约束和请求节点的直接上游文本。结果会写入历史并可能发送给下游模型。
+            </p>
+            {run.flow.links
+              .filter((l) => l.target === id)
+              .map((l) => {
+                const parent = run.events.findLast((e) => e.id === l.source);
+                return parent?.type === "done" &&
+                  (!l.branch || parent.branch === l.branch) ? (
+                  <details key={l.source}>
+                    <summary>输入 {l.source}</summary>
+                    <pre>{parent.text}</pre>
+                  </details>
+                ) : null;
+              })}
+          </div>
+        ) : (
+          <details key={id}>
+            <summary>
+              核对{label} · 第 {event.round ?? 1} 轮
+            </summary>
+            <pre>
+              {event.artifact
+                ? [event.artifact.summary, ...event.artifact.items].join("\n")
+                : event.text}
+            </pre>
+          </details>
+        ),
+      )}
       {!!run.checkpoint?.files?.length && (
         <p>
           继续前请在配置中重新选择原文件。

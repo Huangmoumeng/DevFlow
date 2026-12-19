@@ -13,6 +13,8 @@ import {
 import { classifyFailure, ExecutionFailure } from "./failures.ts";
 import type { ModelMetrics, NodeMetric } from "../shared/metrics.ts";
 import type { Agent } from "./engine.ts";
+import { toolCallSchema } from "../shared/tools.ts";
+import { invokeTool } from "./tools.ts";
 
 export type AgentContext = {
   shared?: string;
@@ -40,6 +42,16 @@ function structured(
   context: AgentContext,
   metrics: ModelMetrics,
 ) {
+  if (step.role === "toolPlan") {
+    metrics.jsonCompliant = false;
+    try {
+      const call = toolCallSchema.parse(JSON.parse(text));
+      metrics.jsonCompliant = true;
+      return { call, text: JSON.stringify(call, null, 2) };
+    } catch {
+      throw new ExecutionFailure("invalid_tool", step.id);
+    }
+  }
   if (step.role !== "condition" && !step.format) return {};
   metrics.jsonCompliant = false;
   try {
@@ -97,6 +109,24 @@ export async function execute(
   const parents = validateGraph(flow);
   let waiting: Step | undefined;
   const steps = new Map(flow.steps.map((s) => [s.id, s]));
+  async function tool(step: Step, results: Outputs) {
+    const gate = parents.get(step.id)![0];
+    const proposal = parents.get(gate)![0];
+    const approval = results[gate]?.approval;
+    const call = results[proposal]?.call;
+    if (approval?.choice !== "approve" || !call)
+      throw new ExecutionFailure("tool_approval", step.id);
+    const ids = inputsFor(flow, steps.get(proposal)!, results).ids;
+    const upstream = Object.fromEntries(
+      ids.map((id) => [id, results[id].text!]),
+    );
+    return invokeTool(
+      call,
+      { task: flow.task, context: flow.context ?? "", upstream },
+      approval.callHash,
+      signal,
+    );
+  }
   const key = (id: string, round = 1) => id + ":" + round;
   const cache = new Map(
     history.filter(committed).map((e) => [key(e.id!, e.round), e]),
@@ -157,14 +187,12 @@ export async function execute(
     const measured: ModelMetrics = { requests: 0 };
     let event: RunEvent;
     try {
-      const output = await agent(
-        step,
-        flow.task,
-        upstream,
-        signal,
-        measured,
-        context,
-      );
+      const output =
+        step.role === "tool"
+          ? await tool(step, results)
+          : step.role === "toolPlan" && step.script !== undefined
+            ? JSON.stringify({ name: "run_javascript", code: step.script })
+            : await agent(step, flow.task, upstream, signal, measured, context);
       signal.throwIfAborted();
       const result = typeof output === "string" ? { text: output } : output;
       event = {

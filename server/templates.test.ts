@@ -9,6 +9,7 @@ import {
   type Role,
 } from "../shared/templates.ts";
 import { execute } from "./engine.ts";
+import { callHash } from "./tools.ts";
 
 test("every library role is runnable, independent and editable", () => {
   for (const role of Object.keys(nodePresets) as Role[]) {
@@ -18,7 +19,7 @@ test("every library role is runnable, independent and editable", () => {
     assert.equal(step.role, role);
     assert.equal(step.modelId, undefined);
     assert.deepEqual(step.position, { x: 80, y: 200 });
-    if (role === "condition") {
+    if (role === "condition" || role === "tool") {
       assert.throws(() =>
         validFlowSchema.parse({ task: "test", steps: [step], links: [] }),
       );
@@ -47,6 +48,8 @@ test("all workflow templates form valid graphs and pass direct upstream results"
           assert.notEqual(step.role, "approval");
           assert.equal(seen.has(step.id), false);
           seen.add(step.id);
+          if (step.role === "toolPlan")
+            return JSON.stringify({ name: "text_stats" });
           if (step.format)
             return JSON.stringify({ summary: "test", items: ["item"] });
           if (step.role === "condition")
@@ -63,16 +66,23 @@ test("all workflow templates form valid graphs and pass direct upstream results"
     for (const approval of flow.steps.filter((s) => s.role === "approval")) {
       assert.equal(history.at(-1)?.type, "pause");
       assert.equal(history.at(-1)?.id, approval.id);
+      const call = history.find((e) => e.call)?.call;
       history.push({
         type: "done",
         id: approval.id,
         text: "approved",
-        approval: { choice: "approve", comment: "", at: 1 },
+        approval: {
+          choice: "approve",
+          comment: "",
+          at: 1,
+          callHash: call ? callHash(call) : undefined,
+        },
       });
       seen.add(approval.id);
       await attempt();
     }
     assert.equal(history.at(-1)?.type, "finish");
+    for (const e of history) if (e.receipt) seen.add(e.id!);
     assert.equal(
       seen.size,
       flow.steps.length - flow.links.filter((e) => e.branch === "fail").length,
