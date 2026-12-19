@@ -1,8 +1,9 @@
 # DevFlow
 
 [![DevFlow CI](https://github.com/Huangmoumeng/DevFlow/actions/workflows/ci.yml/badge.svg?branch=main)](https://github.com/Huangmoumeng/DevFlow/actions/workflows/ci.yml)
+[![License MIT](https://img.shields.io/badge/license-MIT-blue.svg)](LICENSE)
 
-**基于 LangGraph 的多角色工作流编排器**，在本地运行。用 React Flow 连接角色节点，后端将画布编译成 LangGraph.js 执行图，按依赖传递需求和上游输出。
+**DevFlow 是基于 LangGraph 的多角色工作流编排器。** 在本地用 React Flow 连接角色，按依赖并行执行。代码审查结果可定位到源码行，核对差异后即可导出补丁。断线后自动补齐进度，失败后可从 SQLite 检查点继续。
 
 [只读审查演示](#只读仓库审查) · [可验证补丁提案](#可验证补丁提案) · [简历与面试说明](docs/interview.md)
 

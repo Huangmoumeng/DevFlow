@@ -1,6 +1,7 @@
 {
   "name": "devflow",
   "version": "0.1.0",
+  "license": "MIT",
   "description": "DevFlow · 基于 LangGraph 的多角色工作流编排器",
   "scripts": {
     "dev": "concurrently -k -n api,web npm:dev:api npm:dev:web",
