@@ -7,6 +7,7 @@ import {
   type ReviewOutput,
 } from "./repository.ts";
 import { Annotation, END, START, StateGraph } from "@langchain/langgraph";
+import { staticReview, staticInstruction } from "./static.ts";
 import { classifyFailure, ExecutionFailure } from "./failures.ts";
 import { ChatOpenAI } from "@langchain/openai";
 import { setTimeout as delay } from "node:timers/promises";
@@ -49,6 +50,7 @@ export const demo: Agent = async (step, task, upstream, signal) => {
     review:
       "联调建议：统一 parentId 为空时的格式，补充重复提交、越权删除和父评论已删除的测试。",
     custom: "自定义节点已接收输入。配置模型后按提示词生成结果。",
+    static: "静态检查需要先选择审查文件。",
   };
   return [
     "[演示 · 固定样例]",
@@ -61,22 +63,33 @@ export const demo: Agent = async (step, task, upstream, signal) => {
 
 export function demoAgent(files?: Repository): Agent {
   if (!files) return demo;
-  return async (step) => demoReview(files, step);
+  return async (step) =>
+    step.role === "static"
+      ? staticReview(files, step.id)
+      : demoReview(files, step);
 }
 
 export function modelAgent(
   env: NodeJS.ProcessEnv = process.env,
   repository?: Repository,
+  staticId?: string,
 ): Agent {
   const files = repository && modelFiles(repository);
   const complete = modelCompletion(env);
   return async (step, task, upstream, signal, metrics) => {
+    if (step.role === "static") {
+      if (!repository) throw Error("静态检查需要先选择审查文件");
+      return staticReview(repository, step.id);
+    }
     const system =
       "你是软件研发团队的" +
       step.label +
       "。请用中文作答。只输出方案或代码草案，不能声称已运行代码。" +
       step.prompt +
-      (repository ? "\n" + reviewInstruction : "");
+      (repository ? "\n" + reviewInstruction : "") +
+      (staticId && Object.hasOwn(upstream, staticId)
+        ? "\n" + staticInstruction
+        : "");
     const text = await complete(
       system,
       { task, upstream, files },

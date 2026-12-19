@@ -17,6 +17,7 @@ import { summarizeMetrics, type NodeMetric } from "../shared/metrics.ts";
 
 import {
   flowSchema,
+  hasModelSteps,
   resumeSchema,
   canResume,
   cancelSchema,
@@ -196,7 +197,14 @@ export function createApp(env: NodeJS.ProcessEnv = process.env) {
       return res
         .status(400)
         .json({ error: "请检查审查文件的路径、内容、大小及数量" });
-    if (mode === "model" && review.data && !review.data.allowModel)
+    if (!review.data && parsed.data.steps.some((s) => s.role === "static"))
+      return res.status(400).json({ error: "静态检查需要先选择审查文件" });
+    if (
+      mode === "model" &&
+      hasModelSteps(parsed.data) &&
+      review.data &&
+      !review.data.allowModel
+    )
       return res
         .status(403)
         .json({ error: "未确认向模型发送选中文件，请刷新后重新确认" });
@@ -249,7 +257,12 @@ export function createApp(env: NodeJS.ProcessEnv = process.env) {
       return res
         .status(409)
         .json({ error: "请重新选择与原审查路径、内容和顺序一致的文件" });
-    if (mode === "model" && review && !review.allowModel)
+    if (
+      mode === "model" &&
+      hasModelSteps(run.flow) &&
+      review &&
+      !review.allowModel
+    )
       return res.status(403).json({ error: "请重新确认向模型发送审查文件" });
     run.checkpoint.attempt++;
     return streamRun(res, run, repository);
@@ -307,7 +320,13 @@ export function createApp(env: NodeJS.ProcessEnv = process.env) {
     try {
       await execute(
         run.flow,
-        mode === "model" ? modelAgent(env, repository) : demoAgent(repository),
+        mode === "model" && hasModelSteps(run.flow)
+          ? modelAgent(
+              env,
+              repository,
+              run.flow.steps.find((s) => s.role === "static")?.id,
+            )
+          : demoAgent(repository),
         emit,
         controller.signal,
         (metric) => {

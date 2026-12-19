@@ -9,6 +9,7 @@ import {
 } from "../shared/patch.ts";
 import {
   linesOf,
+  isScript,
   sourceSchema,
   type Citation,
   type Source,
@@ -77,7 +78,7 @@ export function verifyPatch(
   if (next === source.text) throw new PatchError("替换前后内容相同");
   if (!sourceSchema.safeParse({ path: source.path, text: next }).success)
     throw new PatchError("修改后文件为空、超限或包含敏感内容");
-  const check = /\.(?:[cm]?[jt]sx?)$/i.test(source.path);
+  const check = isScript(source.path);
   if (check && parseSync(source.path, next).errors.length)
     throw new PatchError("修改后的 JS/TS 文件未通过语法检查，请调整替换内容");
   const diff = createTwoFilesPatch(
@@ -109,7 +110,7 @@ function demoSuggestion(target: Citation, text: string) {
   const line = linesOf(text)[target.start - 1];
   if (
     target.start === target.end &&
-    /\.(?:[cm]?[jt]sx?)$/i.test(target.path) &&
+    isScript(target.path) &&
     /^\s*console\.(?:log|debug)\(\s*(?:"[^"\\]*"|'[^'\\]*')\s*\);?\s*$/.test(
       line,
     )

@@ -13,6 +13,7 @@ import { dirname, join } from "node:path";
 import { test, type TestContext } from "node:test";
 import {
   example,
+  staticStep,
   parseFrame,
   type Run,
   type RunEvent,
@@ -1202,6 +1203,78 @@ test("local fake model receives numbered lines and invalid references stop downs
     JSON.stringify(await api.history()),
     /private source marker/,
   );
+});
+
+test("static review stays local, requires consent for downstream calls and survives restart", async (t) => {
+  captureFailures(t);
+  const inputs: string[] = [];
+  const api = await setup(t, async (req, res) => {
+    let body = "";
+    for await (const chunk of req) body += chunk;
+    inputs.push(body);
+    reply(
+      res,
+      inputs.length === 1
+        ? "invalid"
+        : JSON.stringify({
+            findings: [{ file: 1, start: 2, end: 2, note: "检查非数值" }],
+          }),
+    );
+  });
+  const local = { ...flow, steps: [staticStep] };
+  const review = {
+    files: [
+      { path: "demo.ts", text: "// private marker\nconst failed = v === NaN;" },
+    ],
+    allowModel: false,
+  };
+  await assertApiError(await api.request("runs", "POST", local), 400);
+  const events = await savedEvents(
+    await api.request("runs", "POST", { ...local, review }),
+  );
+  assert.equal(events[1].citations?.[0].start, 2);
+  assert.equal(inputs.length, 0);
+  const mixed = {
+    ...local,
+    steps: [staticStep, example.steps[3]],
+    links: [{ source: staticStep.id, target: "n4" }],
+    review,
+  };
+  await assertApiError(await api.request("runs", "POST", mixed), 403);
+  const approved = { ...review, allowModel: true };
+  const { terminal } = await readRun(
+    await api.request("runs", "POST", { ...mixed, review: approved }),
+  );
+  assert.equal(terminal.type, "failed");
+  await api.restart();
+  const path = "runs/" + terminal.runId + "/resume";
+  await assertApiError(await api.request(path, "POST", { review }), 403);
+  const resumed = await savedEvents(
+    await api.request(path, "POST", { review: approved }),
+  );
+  assert.deepEqual(
+    resumed.map((e) => e.id),
+    ["n4", "n4", undefined],
+  );
+  assert.equal(inputs.length, 2);
+  for (const raw of inputs) {
+    const { messages } = JSON.parse(raw);
+    assert.match(messages[0].content, /丢弃误报/);
+    assert.equal(
+      JSON.parse(messages.at(-1).content).upstream[staticStep.id],
+      events[1].text,
+    );
+  }
+  const run = (await api.history()).find((r) => r.id === terminal.runId)!;
+  assert.deepEqual(
+    run.metrics!.nodes.map((n) => [n.nodeId, n.requests]),
+    [
+      [staticStep.id, 0],
+      ["n4", 1],
+      ["n4", 1],
+    ],
+  );
+  assert.doesNotMatch(JSON.stringify(run), /private marker/);
 });
 
 test("history stores provider usage, measured latency, estimated cost and HTTP retries", async (t) => {

@@ -1,0 +1,91 @@
+{
+  "id": "guard-tools",
+  "files": [
+    "numbers.ts",
+    "guards.js",
+    "reader.js",
+    "broken.js"
+  ],
+  "defects": [
+    {
+      "id": "stock",
+      "path": "numbers.ts",
+      "start": 3,
+      "end": 3,
+      "type": "default",
+      "severity": "medium"
+    },
+    {
+      "id": "volume",
+      "path": "numbers.ts",
+      "start": 8,
+      "end": 8,
+      "type": "default",
+      "severity": "medium"
+    },
+    {
+      "id": "failed",
+      "path": "numbers.ts",
+      "start": 13,
+      "end": 13,
+      "type": "nan",
+      "severity": "medium"
+    },
+    {
+      "id": "validId",
+      "path": "guards.js",
+      "start": 3,
+      "end": 3,
+      "type": "typeof",
+      "severity": "medium"
+    },
+    {
+      "id": "isList",
+      "path": "guards.js",
+      "start": 8,
+      "end": 8,
+      "type": "typeof",
+      "severity": "medium"
+    },
+    {
+      "id": "canConvert",
+      "path": "guards.js",
+      "start": 13,
+      "end": 13,
+      "type": "nan",
+      "severity": "medium"
+    },
+    {
+      "id": "load",
+      "path": "reader.js",
+      "start": 3,
+      "end": 3,
+      "type": "exception",
+      "severity": "medium"
+    },
+    {
+      "id": "parse",
+      "path": "reader.js",
+      "start": 8,
+      "end": 8,
+      "type": "exception",
+      "severity": "medium"
+    },
+    {
+      "id": "save",
+      "path": "reader.js",
+      "start": 13,
+      "end": 13,
+      "type": "exception",
+      "severity": "medium"
+    },
+    {
+      "id": "limit",
+      "path": "broken.js",
+      "start": 13,
+      "end": 13,
+      "type": "syntax",
+      "severity": "high"
+    }
+  ]
+}

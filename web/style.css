@@ -185,6 +185,10 @@ small {
   background: #ffeddf;
   color: #cd6a25;
 }
+.symbol.static {
+  background: #e0f2fe;
+  color: #0369a1;
+}
 .dot,
 .ok,
 .card .spin {

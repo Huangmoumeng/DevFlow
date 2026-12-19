@@ -10,7 +10,7 @@ export const flowSchema = z.object({
     .array(
       z.object({
         id,
-        role: z.enum(["plan", "web", "api", "review", "custom"]),
+        role: z.enum(["plan", "web", "api", "review", "custom", "static"]),
         label: z.string().trim().min(1).max(32),
         prompt: z.string().trim().min(1).max(3000),
         position: z.object({ x: z.number(), y: z.number() }),
@@ -22,6 +22,17 @@ export const flowSchema = z.object({
 });
 export type Flow = z.infer<typeof flowSchema>;
 export type Step = Flow["steps"][number];
+export const staticStep: Step = {
+  id: "n-static",
+  role: "static",
+  label: "静态检查",
+  prompt: "在本地解析 JS/TS，输出带行号的候选问题。",
+  position: { x: 0, y: 0 },
+};
+
+export function hasModelSteps(flow: Flow) {
+  return flow.steps.some((step) => step.role !== "static");
+}
 export const runEventSchema = z
   .object({
     type: z.enum(["start", "done", "error", "finish"]),
@@ -189,6 +200,10 @@ export const example: Flow = {
 };
 
 export function validateGraph(flow: Flow) {
+  const checks = flow.steps.filter((step) => step.role === "static");
+  if (checks.length > 1) throw Error("最多添加一个静态检查节点");
+  if (checks.length && flow.links.some((link) => link.target === checks[0].id))
+    throw Error("静态检查只读取所选文件，不能连接上游节点");
   const ids = new Set(flow.steps.map((s) => s.id));
   if (ids.size !== flow.steps.length) throw Error("节点编号重复");
   const parents = new Map(flow.steps.map((s) => [s.id, [] as string[]]));

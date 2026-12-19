@@ -1,6 +1,7 @@
 import { z } from "zod";
 
 export const maxFiles = 8;
+export const isScript = (path: string) => /\.[cm]?[jt]sx?$/i.test(path);
 export const maxFileBytes = 24 * 1024;
 export const maxTotalBytes = 48 * 1024;
 const excluded =

@@ -351,6 +351,34 @@ try {
   if (process.env.PATCH_SCREENSHOT)
     await page.screenshot({ path: process.env.PATCH_SCREENSHOT });
   await dialog.getByLabel("关闭补丁").click();
+  // Attach the deterministic source node and inspect its own evidence in demo mode.
+  await page.getByText("配置", { exact: true }).click();
+  await page.getByRole("button", { name: "静态检查", exact: true }).click();
+  await page.getByText("静态检查已连接到「交叉审查」").waitFor();
+  await writeFile(file, "// check line numbers\nconst failed = n === NaN;\n");
+  await picker.setInputFiles(repo);
+  await page.getByRole("checkbox", { name: "src/example.ts" }).click();
+  await page.getByText("预览 · src/example.ts").waitFor();
+  const checking = page.waitForRequest(
+    (req) => req.url().endsWith("/api/runs") && req.method() === "POST",
+  );
+  await page.getByText("运行审查 (1)").click();
+  const checkedFlow = (await checking).postDataJSON();
+  const check = checkedFlow.steps.find((s) => s.role === "static");
+  assert.ok(
+    checkedFlow.links.some((e) => e.source === check.id && e.target === "n4"),
+  );
+  await page.getByText("运行完成 · 结果已存入历史").waitFor();
+  await page
+    .locator("aside pre")
+    .filter({ hasText: "[nan-comparison]" })
+    .waitFor();
+  await page.locator("aside .citation").last().locator("summary").click();
+  await page
+    .locator("aside .citation")
+    .last()
+    .getByText(/n === NaN/)
+    .waitFor();
   // A model review must ask before sending any source, including repeat runs.
   await page.route("**/api/flow", async (route) => {
     const response = await route.fetch();
@@ -385,7 +413,7 @@ try {
   assert.equal(requests, 1);
   assert.deepEqual(errors, []);
   console.log(
-    "PASS · connections, edit, persistence, execution, pagination, failed save, interrupted nodes, SSE reattach, cancel, manual resume, read-only review, source verification, model consent, patch approval and Git validation",
+    "PASS · connections, edit, persistence, execution, pagination, failed save, interrupted nodes, SSE reattach, cancel, manual resume, read-only review, static analysis, source verification, model consent, patch approval and Git validation",
   );
 } finally {
   await browser?.close();

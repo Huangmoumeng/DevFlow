@@ -10,11 +10,13 @@ import { createApp } from "../server/app.ts";
 import { root } from "../server/config.ts";
 import { reviewInstruction } from "../server/repository.ts";
 import { reviewSchema, linesOf } from "../shared/repository.ts";
-import { runSchema, parseFrame } from "../shared/flow.ts";
+import { runSchema, parseFrame, staticStep } from "../shared/flow.ts";
+import { staticInstruction } from "../server/static.ts";
 
 const { values: options } = parseArgs({
   options: {
     mode: { type: "string", default: "stub" },
+    compare: { type: "string", default: "prompt" },
     out: { type: "string", default: ".data/eval" },
     adjudications: { type: "string" },
     from: { type: "string" },
@@ -25,6 +27,13 @@ const prior = options.from
   ? await jsonFile(resolve(root, options.from))
   : undefined;
 const mode = prior?.mode ?? options.mode;
+const compare = prior ? (prior.compare ?? "prompt") : options.compare;
+assert.ok(
+  ["prompt", "static"].includes(compare),
+  "--compare must be prompt or static",
+);
+const paired = compare === "static";
+const outputName = paired ? mode + "-static" : mode;
 assert.ok(["stub", "live"].includes(mode), "--mode must be stub or live");
 if (mode === "live" && !prior) {
   try {
@@ -71,6 +80,8 @@ function rolePrompt(version, part, total) {
   );
 }
 const fixtures = await jsonFile(join(root, "eval", "labels.json"));
+if (paired)
+  fixtures.push(await jsonFile(join(root, "eval", "static-labels.json")));
 const fixtureHash = createHash("sha256").update(JSON.stringify(fixtures));
 for (const fixture of fixtures) {
   assert.match(fixture.id, /^[a-z0-9-]+$/);
@@ -137,10 +148,16 @@ async function startStub() {
       } = JSON.parse(Buffer.concat(chunks));
       assert.equal(requested, model);
       assert.equal(requestedTemperature, temperature);
-      const { task, files } = JSON.parse(
+      const { task, files, upstream } = JSON.parse(
         messages.find((message) => message.role === "user").content,
       );
       const [, fixtureId, arm] = task.split("/");
+      if (paired) {
+        assert.equal(arm, "a");
+        const assisted = messages[0].content.includes(staticInstruction);
+        assert.equal(Object.hasOwn(upstream, staticStep.id), assisted);
+        if (assisted) assert.match(upstream[staticStep.id], /^静态检查/);
+      }
       const part = Number(messages[0].content.match(/仅报告编号 (\d+)–/)?.[1]);
       const reply = replies[fixtureId][arm][(part - 1) / 2];
       assert.ok(files[part - 1].lines.length && reply);
@@ -197,12 +214,16 @@ function score(fixture, run, arm) {
   const matches = new Set();
   const locations = new Map();
   const findingIds = [];
+  const candidates = [];
   for (const event of run.events) {
-    for (const [index, citation] of (event.citations ?? []).entries()) {
-      const outputDigest = createHash("sha256")
-        .update(event.text)
-        .digest("hex")
-        .slice(0, 12);
+    if (!event.citations) continue;
+    const role = run.flow.steps.find((step) => step.id === event.id)?.role;
+    if (role !== "static" && role !== "review") continue;
+    const outputDigest = createHash("sha256")
+      .update(event.text)
+      .digest("hex")
+      .slice(0, 12);
+    for (const [index, citation] of event.citations.entries()) {
       const id = [arm, fixture.id, event.id, index + 1, outputDigest].join("/");
       const matched = fixture.defects
         .filter(
@@ -212,6 +233,11 @@ function score(fixture, run, arm) {
             citation.end >= label.end,
         )
         .map(({ id }) => id);
+      // Static evidence is diagnostic only. Never count it as a reviewer decision.
+      if (role === "static") {
+        candidates.push({ location: citation, matched });
+        continue;
+      }
       matched.forEach((label) => matches.add(label));
       locations.set(
         [citation.path, citation.start, citation.end].join(":"),
@@ -235,6 +261,7 @@ function score(fixture, run, arm) {
     uniqueLocations: locations.size,
     hitLocations: [...locations.values()].filter(Boolean).length,
     findingIds,
+    candidates,
     reviewed: reviewed.length,
     falsePositives: reviewed.filter((value) => value === "false_positive")
       .length,
@@ -243,18 +270,30 @@ function score(fixture, run, arm) {
 
 async function evaluate(url, fixture, arm) {
   const parts = Math.ceil(fixture.sources.length / 2);
+  const promptArm = paired ? "a" : arm;
   const flow = {
     task:
-      "eval/" + fixture.id + "/" + arm + "/审查文件中的确定性逻辑和输出契约",
+      "eval/" +
+      fixture.id +
+      "/" +
+      promptArm +
+      "/审查文件中的确定性逻辑和输出契约",
     steps: Array.from({ length: parts }, (_, i) => ({
       id: "n" + (i + 1),
       role: "review",
       label: "测试审查 " + (i + 1),
-      prompt: rolePrompt(versions[arm], i, fixture.sources.length),
+      prompt: rolePrompt(versions[promptArm], i, fixture.sources.length),
       position: { x: 0, y: i },
     })),
     links: [],
   };
+  if (paired && arm === "b") {
+    flow.links = flow.steps.map(({ id }) => ({
+      source: staticStep.id,
+      target: id,
+    }));
+    flow.steps.unshift(staticStep);
+  }
   // The stub case identifier is transport metadata. Live prompts never receive the arm ID.
   if (mode === "live") flow.task = "审查文件中的确定性逻辑和输出契约。";
   const response = await fetch(url + "/api/runs", {
@@ -306,7 +345,14 @@ const percentile = (data, p) =>
 const sum = (items, get) => items.reduce((total, item) => total + get(item), 0);
 function summarize(cases) {
   const metrics = cases.map(({ run }) => run.metrics);
-  const nodes = metrics.flatMap((m) => m.nodes);
+  const nodes = cases.flatMap(({ run }) =>
+    run.metrics.nodes.filter((n) =>
+      run.flow.steps.some(
+        (step) => step.id === n.nodeId && step.role === "review",
+      ),
+    ),
+  );
+  const candidates = cases.flatMap(({ scores }) => scores.candidates);
   const json = nodes.filter((node) => node.jsonCompliant !== undefined);
   const refs = nodes.filter((node) => node.citationsValid !== undefined);
   const scores = cases.map(({ scores }) => scores);
@@ -319,6 +365,11 @@ function summarize(cases) {
   return {
     runs: cases.length,
     nodes: nodes.length,
+    staticCandidates: candidates.length,
+    candidateHits: [
+      candidates.filter((c) => c.matched.length).length,
+      candidates.length,
+    ],
     failures: cases.filter((c) => c.status === "failed").length,
     timeouts: errors.filter((code) => code === "timeout").length,
     errors: Object.fromEntries(
@@ -403,26 +454,54 @@ try {
     ]),
   );
   if (stub) {
-    assert.deepEqual(results.a.recall, [20, 24]);
-    assert.deepEqual(results.b.recall, [24, 24]);
+    if (paired) {
+      // Freeze reviewer replies. Any improvement here would signal label leakage or double counting.
+      assert.deepEqual(results.a.recall, [28, 34]);
+      assert.deepEqual(results.b.recall, results.a.recall);
+      assert.equal(results.a.staticCandidates, 0);
+      assert.equal(results.b.staticCandidates, 9);
+      assert.deepEqual(results.b.candidateHits, [8, 9]);
+      for (const entry of cases) {
+        assert.equal(entry.scores.findingIds.length, 14);
+        assert.equal(entry.run.metrics.requests, 2);
+      }
+    } else {
+      assert.deepEqual(results.a.recall, [20, 24]);
+      assert.deepEqual(results.b.recall, [24, 24]);
+    }
     for (const value of Object.values(results)) {
-      assert.deepEqual(value.json, [4, 4]);
-      assert.deepEqual(value.refs, [4, 4]);
-      assert.deepEqual(value.tokens, [640, 320]);
+      const calls = fixtures.length * 2;
+      assert.deepEqual(value.json, [calls, calls]);
+      assert.deepEqual(value.refs, [calls, calls]);
+      assert.deepEqual(value.tokens, [calls * 160, calls * 80]);
       assert.equal(value.retries, 0);
       assert.equal(value.failures, 0);
     }
   }
   const date = prior?.date ?? new Date().toISOString();
+  const ruleDigest = paired
+    ? (prior?.ruleDigest ??
+      createHash("sha256")
+        .update(
+          (await readFile(join(root, "server", "static.ts"), "utf8")).replace(
+            /\r\n/g,
+            "\n",
+          ),
+        )
+        .digest("hex")
+        .slice(0, 12))
+    : undefined;
   const promptVersions =
     prior?.promptVersions ??
-    Object.entries(versions).map(([arm, version]) => {
+    Object.entries(versions).map(([arm, original]) => {
+      const version = paired ? versions.a : original;
       const prompt =
         reviewInstruction +
         "\n" +
         rolePrompt(version, 0, 4) +
         "\n" +
-        rolePrompt(version, 1, 4);
+        rolePrompt(version, 1, 4) +
+        (paired && arm === "b" ? "\n" + staticInstruction : "");
       const digest = createHash("sha256")
         .update(prompt)
         .digest("hex")
@@ -430,6 +509,15 @@ try {
       return `${arm.toUpperCase()} ${version.id} (${digest})`;
     });
   const rows = [
+    ...(paired
+      ? [
+          ["静态候选（已展示）", (s) => s.staticCandidates],
+          [
+            "静态候选位置命中",
+            (s) => (s.staticCandidates ? pct(...s.candidateHits) : "—"),
+          ],
+        ]
+      : []),
     ["JSON 格式合规", (s) => pct(...s.json)],
     ["引用校验通过", (s) => pct(...s.refs)],
     ["运行失败", (s) => pct(s.failures, s.runs)],
@@ -445,7 +533,7 @@ try {
     ["缺陷位置召回", (s) => pct(...s.recall)],
     ["人工抽检误报", (s) => pct(...s.falsePositives)],
     ["运行 P50 / P95 (ms)", (s) => s.duration.join(" / ")],
-    ["节点 P50 / P95 (ms)", (s) => s.nodeDuration.join(" / ")],
+    ["模型节点 P50 / P95 (ms)", (s) => s.nodeDuration.join(" / ")],
     [
       "已报告输入 / 输出 token",
       (s) => s.tokens.join(" / ") + ` (${s.measuredResponses}/${s.nodes} 节点)`,
@@ -460,13 +548,22 @@ try {
     ],
   ];
   const report = [
-    "# DevFlow 只读审查 Prompt A/B",
+    paired
+      ? "# DevFlow 纯模型与静态辅助审查对比"
+      : "# DevFlow 只读审查 Prompt A/B",
     "",
     `- ${date} · ${mode} · 模型 \`${md(model)}\` · 温度 ${temperature}`,
     `- ${promptVersions.join(" · ")}`,
+    ...(paired
+      ? [
+          "- 静态检查实现摘要 " +
+            ruleDigest +
+            "。两组使用相同基础提示词，B 组额外提供本地候选和复核指令。",
+        ]
+      : []),
     `- ${fixtures.length} 组 · ${sum(fixtures, (f) => f.files.length)} 个文件 · ${sum(fixtures, (f) => f.defects.length)} 个标签 · 每组每版本运行 1 次 · 数据摘要 ${fixtureDigest}`,
     "",
-    "| 指标 | A | B |",
+    paired ? "| 指标 | A 纯模型 | B 静态检查 + 模型 |" : "| 指标 | A | B |",
     "| --- | --- | --- |",
     ...rows.map(
       ([label, value]) =>
@@ -475,20 +572,29 @@ try {
     "",
     "JSON 分母为有可判定审查文本的节点。引用合法性在合规 JSON 上统计。无回复、截断和 HTTP 错误另计为运行失败。位置命中要求预测区间完全覆盖标签，同一案例的相同引用去重。缺陷位置召回每个标签最多计一次。位置指标仅衡量定位，意见是否正确需人工复核。",
     "P50 / P95 使用最近秩法，样本量较小。费用按已报告 token 与配置的输入、输出单价估算，未报告的用量保持未知。",
+    ...(paired
+      ? [
+          "静态候选位置命中按展示的候选逐条统计。其余位置指标和抽检误报只计算模型最终意见。静态耗时包含在运行时延内。",
+        ]
+      : []),
     "",
     mode === "stub"
-      ? "本次为本地假模型回归。引用位置和 token 均为固定样例，时延是本机执行结果。A/B 差值用于验证评测能区分结果，模型质量需要真实评测。"
+      ? paired
+        ? "本地假模型在两组返回完全相同的引用和模拟 token，用于检验静态候选不会抬高最终得分。时延为本机实测，无法推断真实模型效果与成本。"
+        : "本次为本地假模型回归。引用位置和 token 均为固定样例，时延是本机执行结果。A/B 差值用于验证评测能区分结果，模型质量需要真实评测。"
       : "本次为真实接口的小样本比较。合成样本和单次运行的结果仅适用于本次配置。",
     "",
   ].join("\n");
   const out = resolve(root, options.out);
   await mkdir(out, { recursive: true });
-  await writeFile(join(out, mode + ".md"), report);
+  await writeFile(join(out, outputName + ".md"), report);
   await writeFile(
-    join(out, mode + ".json"),
+    join(out, outputName + ".json"),
     JSON.stringify(
       {
         date,
+        compare,
+        ruleDigest,
         mode,
         model,
         temperature,

@@ -30,6 +30,7 @@ import {
   Server,
   ListChecks,
   ScanLine,
+  FileSearch,
   Bot,
   Check,
   Loader,
@@ -49,6 +50,8 @@ import {
   currentEvents,
   nodeStatus,
   example,
+  staticStep,
+  hasModelSteps,
   validateGraph,
   type Flow,
   type Step,
@@ -94,6 +97,7 @@ const icons = {
   web: PanelTop,
   api: Server,
   review: ScanLine,
+  static: FileSearch,
   custom: Bot,
 };
 const names = {
@@ -101,6 +105,7 @@ const names = {
   web: "Frontend",
   api: "Backend",
   review: "Reviewer",
+  static: "本地 JS/TS",
   custom: "Custom",
 };
 type CardNode = Node<
@@ -117,7 +122,7 @@ function Card({ data }: NodeProps<CardNode>) {
       }
       className={["card", data.active ? "focus" : "", data.status].join(" ")}
     >
-      <Handle type="target" position={Position.Top} />
+      {role !== "static" && <Handle type="target" position={Position.Top} />}
       <span className={"symbol " + role}>
         <Icon size={21} />
       </span>
@@ -252,21 +257,39 @@ function Studio() {
       ),
     );
   }
-  function add() {
+  function add(local = false) {
     if (nodes.length >= 12) return say("最多添加 12 个节点");
     const id = "n" + crypto.randomUUID();
-    const position = {
-      x: 180,
-      y: Math.max(0, ...nodes.map((n) => n.position.y)) + 155,
-    };
-    const step: Step = {
-      id,
-      position,
-      role: "custom",
-      label: "自定义任务",
-      prompt: "根据需求和上游输出，补充可执行的测试用例。",
-    };
+    const target =
+      flow.steps.find((s) => s.role === "review") ?? current ?? flow.steps[0];
+    const position = local
+      ? {
+          x: Math.max(...nodes.map((n) => n.position.x)) + 310,
+          y: target.position.y - 175,
+        }
+      : {
+          x: 180,
+          y: Math.max(0, ...nodes.map((n) => n.position.y)) + 155,
+        };
+    const step: Step = local
+      ? { ...staticStep, id, position }
+      : {
+          id,
+          position,
+          role: "custom",
+          label: "自定义任务",
+          prompt: "根据需求和上游输出，补充可执行的测试用例。",
+        };
     setNodes((ns) => [...ns, ...asNodes({ steps: [step], links: [], task })]);
+    if (local) {
+      setEdges((es) =>
+        addEdge(
+          { source: id, target: target.id, id: id + "-" + target.id },
+          es,
+        ),
+      );
+      say("静态检查已连接到「" + target.label + "」");
+    }
     select(id);
     setTab("config");
     fit();
@@ -303,13 +326,15 @@ function Studio() {
         })
       : selection.files;
     const files = selected.map(({ path, text }) => ({ path, text }));
+    if (!files.length && target.steps.some((s) => s.role === "static"))
+      throw Error("静态检查需要先选择审查文件");
     const review = files.length
-      ? { files, allowModel: mode === "model" }
+      ? { files, allowModel: mode === "model" && hasModelSteps(target) }
       : undefined;
     if (
       review?.allowModel &&
       !confirm(
-        "本次运行将向配置的模型发送以下文件的全文，每个角色都会收到。模型输出可能包含代码片段并保存到本地历史。请确认有权分享并已检查敏感信息。\n\n" +
+        "本次运行将向配置的模型发送以下文件的全文及上游输出。静态检查节点在本地运行。模型输出可能包含代码片段并保存到本地历史。请确认有权分享并已检查敏感信息。\n\n" +
           files.map((f) => f.path).join("\n"),
       )
     )
@@ -501,10 +526,19 @@ function Studio() {
       <div className="workspace">
         <section>
           <div className="tools">
-            <button disabled={locked} onClick={add}>
+            <button disabled={locked} onClick={() => add()}>
               <Plus />
               添加节点
             </button>
+            {!flow.steps.some((s) => s.role === "static") && (
+              <button
+                disabled={locked}
+                onClick={() => add(true)}
+                title="添加本地 JS/TS 检查并连接到审查节点"
+              >
+                <FileSearch /> 静态检查
+              </button>
+            )}
             <button
               disabled={locked}
               title="恢复示例"
@@ -605,11 +639,13 @@ function Studio() {
                   onChange={(e) => setTask(e.target.value)}
                 />
                 <p>
-                  {mode === "model"
-                    ? "运行时将向配置的模型发送需求、提示词及上游输出。"
-                    : selection.files.length
-                      ? "本地规则检查，不会调用外部模型。"
-                      : "本地固定样例，不会调用外部模型。"}
+                  {!hasModelSteps(flow)
+                    ? "仅在本地检查选中的 JS/TS 文件，不调用模型。"
+                    : mode === "model"
+                      ? "运行时将向配置的模型发送需求、提示词及上游输出。"
+                      : selection.files.length
+                        ? "本地规则检查，不会调用外部模型。"
+                        : "本地固定样例，不会调用外部模型。"}
                 </p>
                 <RepositoryPicker
                   selection={selection}
@@ -649,17 +685,26 @@ function Studio() {
                         onChange={(e) => edit("label", e.target.value)}
                       />
                     </label>
-                    <label>
-                      角色提示词
-                      <textarea
-                        rows={5}
-                        disabled={locked}
-                        maxLength={3000}
-                        value={current.prompt}
-                        onChange={(e) => edit("prompt", e.target.value)}
-                      />
-                    </label>
-                    <p>节点会收到需求原文及所有直接上游的执行结果。</p>
+                    {current.role === "static" ? (
+                      <p>
+                        只读解析所选 JS/TS 文件，最多列出 8
+                        条带行号的候选。将下方圆点连接到审查节点，让模型核实、解释并补充。演示模式只展示本地规则结果。
+                      </p>
+                    ) : (
+                      <>
+                        <label>
+                          角色提示词
+                          <textarea
+                            rows={5}
+                            disabled={locked}
+                            maxLength={3000}
+                            value={current.prompt}
+                            onChange={(e) => edit("prompt", e.target.value)}
+                          />
+                        </label>
+                        <p>节点会收到需求原文及所有直接上游的执行结果。</p>
+                      </>
+                    )}
                   </>
                 ) : (
                   <p>在画布中选择一个节点进行配置。</p>
