@@ -141,7 +141,7 @@ try {
   await page.getByText("演示模式").waitFor();
   await page.getByText("添加节点").click();
   const shelf = page.locator(".library-panel");
-  assert.equal(await shelf.locator(".library-node").count(), 8);
+  assert.equal(await shelf.locator(".library-node").count(), 9);
   if (process.env.NODE_SCREENSHOT)
     await page.screenshot({ path: process.env.NODE_SCREENSHOT });
   await shelf.getByRole("button", { name: "添加自定义任务" }).click();
@@ -487,6 +487,46 @@ try {
     .last()
     .getByText(/n === NaN/)
     .waitFor();
+  // Start with an empty source selection. Test both outlets and persistence.
+  await page.reload();
+  await page.getByText("演示模式").waitFor();
+  await openTemplates();
+  page.once("dialog", (d) => d.accept());
+  await shelf.getByLabel("使用全栈联调与反馈").click();
+  await page.locator(".shared-notes summary").click();
+  await page
+    .getByLabel("共享上下文", { exact: true })
+    .fill("评论统一用 content");
+  await page.getByText("保存", { exact: true }).click();
+  await page.getByText("工作流已保存").waitFor();
+  await page.reload();
+  await page.locator(".card.gate strong").click();
+  assert.equal(
+    await page.getByLabel("共享上下文", { exact: true }).inputValue(),
+    "评论统一用 content",
+  );
+  await page.getByLabel("最多退回修改").waitFor();
+  assert.equal(await page.getByLabel("最多退回修改").inputValue(), "2");
+  assert.equal(await page.locator(".react-flow__edge.branch-pass").count(), 1);
+  assert.equal(await page.locator(".react-flow__edge.branch-fail").count(), 1);
+  await page.getByLabel("最多退回修改").scrollIntoViewIfNeeded();
+  await page.waitForTimeout(350);
+  if (process.env.FEEDBACK_SCREENSHOT)
+    await page.screenshot({ path: process.env.FEEDBACK_SCREENSHOT });
+  await page.getByText("运行工作流", { exact: true }).click();
+  await page.getByText("运行完成 · 结果已存入历史").waitFor();
+  await page.getByText("第 1 轮 · 退回修改").waitFor();
+  await page.getByText("第 2 轮 · 通过").waitFor();
+  await page
+    .locator(".card.skipped")
+    .filter({ hasText: "待解决问题" })
+    .waitFor();
+  await page.locator(".card.gate strong").click();
+  await page.getByLabel("最多退回修改").selectOption("0");
+  await page.getByText("运行工作流", { exact: true }).click();
+  await page.getByText("验收未通过 · 已执行未通过分支并保存").waitFor();
+  await page.locator(".card.skipped").filter({ hasText: "交付汇总" }).waitFor();
+  await page.locator(".card.done").filter({ hasText: "待解决问题" }).waitFor();
   // A model review must ask before sending any source, including repeat runs.
   await page.route("**/api/flow", async (route) => {
     const response = await route.fetch();
@@ -521,7 +561,7 @@ try {
   assert.equal(requests, 1);
   assert.deepEqual(errors, []);
   console.log(
-    "PASS · node library, workflow templates, model settings, per-node selection, connections, edit, persistence, execution, pagination, failed save, interrupted nodes, SSE reattach, cancel, manual resume, read-only review, static analysis, source verification, model consent, patch approval and Git validation",
+    "PASS · branching, revisions, shared context, node library, workflow templates, model settings, per-node selection, connections, edit, persistence, execution, pagination, failed save, interrupted nodes, SSE reattach, cancel, manual resume, read-only review, static analysis, source verification, model consent, patch approval and Git validation",
   );
 } finally {
   await browser?.close();

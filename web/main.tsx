@@ -1,5 +1,6 @@
 import { RepositoryPicker, CitationView, emptySelection } from "./repository";
 import { PatchButton } from "./patch";
+import { OutputSettings, RoundResults } from "./feedback";
 import { Library, icons, dragType } from "./library";
 import {
   createStep,
@@ -50,6 +51,9 @@ import "./style.css";
 import "./models.css";
 import {
   connectionIssue,
+  committed,
+  reusable,
+  rejected,
   canResume,
   attemptStart,
   currentEvents,
@@ -108,6 +112,7 @@ const names = {
   docs: "Writer",
   static: "本地 JS/TS",
   custom: "Custom",
+  condition: "条件分支",
 };
 type CardNode = Node<
   {
@@ -128,6 +133,7 @@ function Card({ data }: NodeProps<CardNode>) {
       }
       className={[
         "card",
+        role === "condition" ? "gate" : "",
         role !== "static" ? "with-model" : "",
         data.active ? "focus" : "",
         data.status,
@@ -141,6 +147,11 @@ function Card({ data }: NodeProps<CardNode>) {
         <strong>{label}</strong>
         <small>
           {names[role]}
+          {role === "condition" &&
+            " · " +
+              (data.step.maxRevisions
+                ? "最多退回 " + data.step.maxRevisions + " 次"
+                : "只分流")}
           {data.status && " · " + statusLabels[data.status]}
         </small>
       </div>
@@ -156,11 +167,33 @@ function Card({ data }: NodeProps<CardNode>) {
       {role !== "static" && data.picker && (
         <ModelPicker step={data.step} options={data.picker} compact />
       )}
-      <Handle type="source" position={Position.Bottom} />
+      {role === "condition" ? (
+        <>
+          <div className="gate-ports">
+            <span>通过</span>
+            <span>未通过</span>
+          </div>
+          <Handle
+            id="pass"
+            type="source"
+            position={Position.Bottom}
+            style={{ left: "25%", borderColor: "#088365" }}
+          />
+          <Handle
+            id="fail"
+            type="source"
+            position={Position.Bottom}
+            style={{ left: "75%", borderColor: "#d67930" }}
+          />
+        </>
+      ) : (
+        <Handle type="source" position={Position.Bottom} />
+      )}
     </div>
   );
 }
 const nodeTypes = { agent: Card };
+const fitOptions = { padding: { top: 78, bottom: 55, x: 34 }, maxZoom: 1.1 };
 const asNodes = (f: Flow): CardNode[] =>
   f.steps.map((step) => ({
     id: step.id,
@@ -169,13 +202,19 @@ const asNodes = (f: Flow): CardNode[] =>
     data: { step },
   }));
 const asEdges = (f: Flow): Edge[] =>
-  f.links.map((link) => ({ ...link, id: link.source + "-" + link.target }));
+  f.links.map(({ source, target, branch }) => ({
+    source,
+    target,
+    sourceHandle: branch,
+    id: source + "-" + target,
+  }));
 function Studio() {
   const [nodes, setNodes, onNodesChange] = useNodesState(asNodes(example));
   const [edges, setEdges, onEdgesChange] = useEdgesState(asEdges(example));
   const [selection, setSelection] = useState(emptySelection);
   const [reading, setReading] = useState(false);
   const [task, setTask] = useState(example.task);
+  const [context, setContext] = useState("");
   const [active, select] = useState("n1");
   const [mode, setMode] = useState("loading");
   const [catalog, setCatalog] = useState<Catalog>({ models: [] });
@@ -196,8 +235,16 @@ function Studio() {
   const current = nodes.find((n) => n.id === active)?.data.step;
   const flow: Flow = {
     task,
+    context: context || undefined,
     steps: nodes.map((n) => ({ ...n.data.step, position: n.position })),
-    links: edges.map(({ source, target }) => ({ source, target })),
+    links: edges.map(({ source, target, sourceHandle }) => ({
+      source,
+      target,
+      branch:
+        sourceHandle === "pass" || sourceHandle === "fail"
+          ? sourceHandle
+          : undefined,
+    })),
   };
   const locked = busy || reading || mode === "loading" || !!settings;
   const displayed =
@@ -226,8 +273,7 @@ function Studio() {
       ),
     );
   }
-  const fit = () =>
-    setTimeout(() => void fitView({ padding: 0.24, maxZoom: 1.1 }), 60);
+  const fit = () => setTimeout(() => void fitView(fitOptions), 60);
   function load(f: Flow) {
     say("");
     setSavedRunId(undefined);
@@ -235,6 +281,7 @@ function Studio() {
     setNodes(asNodes(f));
     setEdges(asEdges(f));
     setTask(f.task);
+    setContext(f.context ?? "");
     select(f.steps[0].id);
     setEvents([]);
     setTab("config");
@@ -291,12 +338,12 @@ function Studio() {
     });
     if (issue) say(issue);
   };
-  function edit(field: "label" | "prompt", value: string) {
+  function edit(fields: Partial<Step>) {
     setNodes((ns) =>
       ns.map((n) =>
         n.id !== active
           ? n
-          : { ...n, data: { step: { ...n.data.step, [field]: value } } },
+          : { ...n, data: { step: { ...n.data.step, ...fields } } },
       ),
     );
   }
@@ -328,7 +375,7 @@ function Studio() {
         }
       : {
           x: 180,
-          y: Math.max(0, ...nodes.map((n) => n.position.y)) + 155,
+          y: Math.max(0, ...nodes.map((n) => n.position.y)) + 185,
         };
     const step = createStep(role, drop ?? position);
     const { id } = step;
@@ -386,7 +433,7 @@ function Studio() {
         if (!step.modelId) return catalog.defaultModel ?? "环境模型";
         const profile = catalog.models.find((p) => p.id === step.modelId);
         if (!profile) {
-          if (prior?.events.some((e) => e.id === step.id && e.type === "done"))
+          if (prior && reusable(target, step.id, prior.events))
             return "已完成节点（复用）";
           throw Error("「" + step.label + "」的模型已删除，请重新选择");
         }
@@ -404,14 +451,14 @@ function Studio() {
     if (
       review?.allowModel &&
       !confirm(
-        "本次运行将向配置的模型发送以下文件的全文及上游输出。静态检查节点在本地运行。模型输出可能包含代码片段并保存到本地历史。请确认有权分享并已检查敏感信息。\n\n" +
+        "本次运行的普通审查角色会向模型发送以下文件全文。结构化节点和条件节点只接收任务、上下文和上游数据，可能包含代码片段。静态检查在本地运行。模型输出将保存到本地历史。请确认有权分享并已检查敏感信息。\n\n" +
           [...new Set(destinations)].join("\n") +
           "\n\n" +
           files.map((f) => f.path).join("\n"),
       )
     )
       return;
-    const reused = prior?.events.filter((e) => e.type === "done") ?? [];
+    const reused = prior?.events.filter(committed) ?? [];
     return observe(target, reused, prior !== undefined, (emit, hooks) =>
       prior
         ? resumeFlow(prior.id, prior.checkpoint!.attempt, emit, review, hooks)
@@ -432,7 +479,7 @@ function Studio() {
     // The GET stream replays this entire attempt. Only seed earlier done events.
     const reused = task.events
       .slice(0, attemptStart(task.events, attempt))
-      .filter((e) => e.type === "done");
+      .filter(committed);
     const sub = { runId: task.id, attempt };
     setSubscription(sub);
     return observe(task.flow, reused, attempt > 1, (emit, hooks) =>
@@ -447,14 +494,20 @@ function Studio() {
   ) {
     setHistory(null);
     setSavedRunId(undefined);
-    setResumed(resume ? reused.length : null);
+    setResumed(
+      resume
+        ? new Set(reused.filter((e) => e.type === "done").map((e) => e.id)).size
+        : null,
+    );
     setSnapshot(target);
     setBusy(true);
     setReconnecting(false);
     setCancelling(false);
     setTab("result");
     setEvents(reused);
+    let failedReview = rejected(reused);
     function emit(e: RunEvent) {
+      if (e.branch === "fail") failedReview = true;
       setEvents((prev) => [...prev, e]);
       if (e.type === "finish") say("执行已完成 · 正在保存运行记录");
     }
@@ -473,7 +526,13 @@ function Studio() {
         },
       });
       setSavedRunId(observedId);
-      say(resume ? "续跑完成 · 已更新原记录" : "运行完成 · 结果已存入历史");
+      say(
+        failedReview
+          ? "验收未通过 · 已执行未通过分支并保存"
+          : resume
+            ? "续跑完成 · 已更新原记录"
+            : "运行完成 · 结果已存入历史",
+      );
     } finally {
       setBusy(false);
       setReconnecting(false);
@@ -505,7 +564,11 @@ function Studio() {
         <details key={step.id} open={e?.type === "done"}>
           <summary>
             {step.label}
-            <small>{statusLabels[status]}</small>
+            <small>
+              {e?.type === "skip"
+                ? "已跳过 · 未命中分支"
+                : statusLabels[status]}
+            </small>
             {step.role !== "static" && (
               <small className="result-model">
                 {metrics?.nodes.findLast((n) => n.nodeId === step.id)?.model ??
@@ -518,7 +581,10 @@ function Studio() {
               </small>
             )}
           </summary>
-          {e?.text && <pre>{e.text}</pre>}
+          <RoundResults
+            flow={f}
+            events={list.filter((item) => item.id === step.id)}
+          />
           {e?.citations?.map((citation, i) => (
             <div className="finding" key={i}>
               <CitationView citation={citation} files={selection.files} />
@@ -660,6 +726,9 @@ function Studio() {
             }))}
             edges={edges.map((e) => ({
               ...e,
+              className: e.sourceHandle
+                ? "branch-" + e.sourceHandle
+                : undefined,
               animated: busy && matchesCanvas,
             }))}
             nodeTypes={nodeTypes}
@@ -688,7 +757,7 @@ function Studio() {
               setEdges((es) => (connectionIssue(es, c) ? es : addEdge(c, es)))
             }
             fitView
-            fitViewOptions={{ padding: 0.24, maxZoom: 1.1 }}
+            fitViewOptions={fitOptions}
             minZoom={0.15}
             maxZoom={1.6}
           >
@@ -744,12 +813,27 @@ function Studio() {
                     ? "仅在本地检查选中的 JS/TS 文件，不调用模型。"
                     : assigned.length
                       ? assigned.length +
-                        " 个节点会向模型发送需求、提示词及上游输出。" +
+                        " 个节点会向模型发送需求、提示词、共享上下文及所选上游输出。反馈修改会额外调用模型。" +
                         (mixed ? "其余节点使用本地演示。" : "")
                       : selection.files.length
                         ? "本地规则检查，不会调用外部模型。"
                         : "本地固定样例，不会调用外部模型。"}
                 </p>
+                <details className="shared-notes">
+                  <summary>
+                    共享上下文{context ? " · 已设置" : " · 可选"}
+                  </summary>
+                  <textarea
+                    aria-label="共享上下文"
+                    maxLength={4000}
+                    rows={4}
+                    disabled={locked}
+                    placeholder="填写接口约定、业务规则或验收标准。请勿填写密钥。"
+                    value={context}
+                    onChange={(e) => setContext(e.target.value)}
+                  />
+                  <p>所有模型角色均可读取，随草稿和运行记录保存。</p>
+                </details>
                 <RepositoryPicker
                   selection={selection}
                   onChange={setSelection}
@@ -785,7 +869,7 @@ function Studio() {
                         disabled={locked}
                         maxLength={32}
                         value={current.label}
-                        onChange={(e) => edit("label", e.target.value)}
+                        onChange={(e) => edit({ label: e.target.value })}
                       />
                     </label>
                     {current.role === "static" ? (
@@ -832,10 +916,15 @@ function Studio() {
                             disabled={locked}
                             maxLength={3000}
                             value={current.prompt}
-                            onChange={(e) => edit("prompt", e.target.value)}
+                            onChange={(e) => edit({ prompt: e.target.value })}
                           />
                         </label>
-                        <p>节点会收到需求原文及所有直接上游的执行结果。</p>
+                        <OutputSettings
+                          step={current}
+                          flow={flow}
+                          locked={locked}
+                          update={edit}
+                        />
                       </>
                     )}
                   </>
@@ -869,6 +958,11 @@ function Studio() {
                         当前画布与快照不同，进度仅在此处显示。
                       </>
                     )}
+                  </p>
+                )}
+                {rejected(events) && (
+                  <p className="verdict fail">
+                    存在未通过的验收，请查看分支结果。
                   </p>
                 )}
                 {results(snapshot, events, busy)}
@@ -921,6 +1015,9 @@ function Studio() {
               <details key={r.id}>
                 <summary>
                   {r.flow.task}
+                  {rejected(r.events) && (
+                    <span className="pill">验收未通过</span>
+                  )}
                   {canResume(r) && <span className="pill">可续跑</span>}
                   <small>
                     {new Date(r.created).toLocaleString()} · {r.mode}
@@ -933,8 +1030,15 @@ function Studio() {
                   <div className="resume-context">
                     <p>
                       按原工作流继续，复用{" "}
-                      {r.events.filter((e) => e.type === "done").length} /{" "}
-                      {r.flow.steps.length} 个节点。当前画布保持不变。
+                      {
+                        new Set(
+                          r.events
+                            .filter((e) => e.type === "done")
+                            .map((e) => e.id),
+                        ).size
+                      }{" "}
+                      / {r.flow.steps.length}{" "}
+                      个节点的已保存结果。当前画布保持不变。
                     </p>
                     {r.checkpoint?.files && (
                       <p>

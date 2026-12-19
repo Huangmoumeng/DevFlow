@@ -1,4 +1,6 @@
 const messages = {
+  invalid_output:
+    "结构化输出不符合约定，请检查 JSON 字段、反馈与目标节点后重试",
   cancelled: "运行已取消",
   checkpoint_failed: "节点进度保存失败，请检查数据库后从历史续跑",
   timeout: "请求或运行超时，请稍后重试",

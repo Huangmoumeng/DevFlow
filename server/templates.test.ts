@@ -18,6 +18,12 @@ test("every library role is runnable, independent and editable", () => {
     assert.equal(step.role, role);
     assert.equal(step.modelId, undefined);
     assert.deepEqual(step.position, { x: 80, y: 200 });
+    if (role === "condition") {
+      assert.throws(() =>
+        validFlowSchema.parse({ task: "test", steps: [step], links: [] }),
+      );
+      continue;
+    }
     validFlowSchema.parse({ task: "test", steps: [step], links: [] });
     step.prompt = "edited";
     assert.notEqual(other.prompt, "edited");
@@ -34,15 +40,22 @@ test("all workflow templates form valid graphs and pass direct upstream results"
         const parents = flow.links
           .filter((link) => link.target === step.id)
           .map((link) => link.source);
-        assert.deepEqual(Object.values(upstream).sort(), parents.sort());
+        assert.deepEqual(Object.keys(upstream).sort(), parents.sort());
         assert.equal(task, flow.task);
         seen.add(step.id);
+        if (step.format)
+          return JSON.stringify({ summary: "test", items: ["item"] });
+        if (step.role === "condition")
+          return JSON.stringify({ passed: true, feedback: "ok" });
         return step.id;
       },
       () => {},
       new AbortController().signal,
     );
-    assert.equal(seen.size, flow.steps.length);
+    assert.equal(
+      seen.size,
+      flow.steps.length - flow.links.filter((e) => e.branch === "fail").length,
+    );
   }
 });
 
@@ -62,6 +75,7 @@ test("inserted blocks retain wiring, do not overwrite the canvas and respect gra
     assert.deepEqual(
       result.links.slice(4),
       block.links.map((link) => ({
+        ...link,
         source: ids.get(link.source),
         target: ids.get(link.target),
       })),

@@ -1,0 +1,104 @@
+.symbol.condition {
+  background: #f1eaff;
+  color: #7746ce;
+}
+.card.with-model.gate {
+  height: 136px;
+  padding-bottom: 78px;
+}
+.gate .model-select.compact {
+  bottom: 36px;
+}
+.gate-ports {
+  position: absolute;
+  left: 0;
+  right: 0;
+  bottom: 7px;
+  display: flex;
+  font-size: 12px;
+  font-weight: 600;
+}
+.gate-ports span {
+  width: 50%;
+  text-align: center;
+}
+.gate-ports span:first-child {
+  color: #088365;
+}
+.gate-ports span:last-child {
+  color: #b55317;
+}
+.card.skipped {
+  border-style: dashed;
+  background: #f4f6fa;
+  color: #79829b;
+}
+.outputs select {
+  display: block;
+  width: 100%;
+  font: inherit;
+  background: white;
+  border: 1px solid #dce1ee;
+  border-radius: 8px;
+  color: #303952;
+  padding: 10px;
+  margin-top: 8px;
+}
+.outputs label.ancestor-choice {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+}
+.outputs .ancestor-choice input {
+  width: 16px;
+  height: 16px;
+  margin: 0;
+  accent-color: var(--accent);
+}
+.shared-notes {
+  margin: 12px 0;
+  font-size: 13px;
+}
+.shared-notes summary,
+.json-view summary {
+  cursor: pointer;
+  color: var(--accent);
+  font-weight: 500;
+}
+.verdict {
+  border-radius: 9px;
+  background: #fff6e7;
+  padding: 12px;
+  margin-top: 10px;
+  color: #97501c;
+  overflow-wrap: anywhere;
+  font-size: 13px;
+}
+.verdict.pass {
+  background: #e8f8f0;
+  color: #08735c;
+}
+.verdict.fail {
+  background: #fceceb;
+  color: #aa3539;
+}
+.verdict p {
+  color: inherit;
+  margin: 4px 0;
+}
+.json-view {
+  font-size: 12px;
+}
+.outputs p {
+  margin-bottom: 10px;
+}
+.react-flow
+  .react-flow__edge.branch-pass:not(.selected)
+  path.react-flow__edge-path {
+  stroke: #25a384;
+}
+.react-flow
+  .react-flow__edge.branch-fail:not(.selected)
+  path.react-flow__edge-path {
+  stroke: #df884e;
+}

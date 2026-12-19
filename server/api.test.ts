@@ -21,8 +21,92 @@ import {
 import { createApp } from "./app.ts";
 import { verifiedPatchSchema } from "../shared/patch.ts";
 import { catalogSchema } from "../shared/models.ts";
+import { feedbackFlow } from "../shared/templates.ts";
+import type { AgentContext } from "./runtime.ts";
 
 const flow = { task: "API test", steps: [example.steps[0]], links: [] };
+
+test("round checkpoints survive restart and SSE replays the decision, latest artifact and skipped branch", async (t) => {
+  captureFailures(t);
+  const calls: string[] = [];
+  const inputs: { context: AgentContext; upstream: Record<string, string> }[] =
+    [];
+  const api = await setup(t, async (req, res) => {
+    let raw = "";
+    for await (const chunk of req) raw += chunk;
+    const { messages } = JSON.parse(raw);
+    const input = JSON.parse(messages.at(-1).content);
+    const label = feedbackFlow.steps.find((s) =>
+      messages[0].content.includes("团队的" + s.label),
+    )!.label;
+    const key = label + input.context.round;
+    calls.push(key);
+    inputs.push(input);
+    const outputs: Record<string, string> = {
+      接口契约1: JSON.stringify({ summary: "contract", items: ["content"] }),
+      前端开发1: "bad field",
+      后端开发1: "unchanged",
+      联调验收1: JSON.stringify({
+        passed: false,
+        feedback: "use content",
+        targets: ["n2"],
+      }),
+      前端开发2: "fixed",
+      联调验收2:
+        calls.filter((v) => v === key).length === 1
+          ? '{"passed":"true"}'
+          : JSON.stringify({ passed: true, feedback: "ok" }),
+      交付汇总1: "ready",
+    };
+    reply(res, outputs[key] ?? "unexpected");
+  });
+  const first = await readRun(await api.request("runs", "POST", feedbackFlow));
+  assert.equal(first.terminal.type, "failed");
+  assert.equal(first.events.at(-1)?.code, "invalid_output");
+  assert.equal(first.events.at(-1)?.nodeId, "n4");
+  assert.equal(
+    first.events.find((e) => e.id === "n1" && e.type === "done")?.artifact
+      ?.summary,
+    "contract",
+  );
+  const revision = inputs[calls.indexOf("前端开发2")];
+  assert.equal(revision.context.feedback, "use content");
+  assert.equal(revision.context.previous, "bad field");
+  assert.equal(revision.context.shared, feedbackFlow.context);
+  assert.equal(revision.context.ancestors, undefined);
+  await api.restart();
+  const id = first.terminal.runId;
+  const second = await savedEvents(
+    await api.request("runs/" + id + "/resume", "POST", { attempt: 1 }),
+  );
+  assert.deepEqual(
+    second.filter((e) => e.type === "start").map((e) => e.id),
+    ["n4", "n5"],
+  );
+  assert.equal(second.find((e) => e.branch)?.branch, "pass");
+  assert.equal(second.find((e) => e.type === "skip")?.id, "n6");
+  assert.equal(calls.length, 8);
+  assert.equal(calls.filter((k) => k === "前端开发2").length, 1);
+  assert.deepEqual(inputs.at(-2)?.upstream, { n2: "fixed", n3: "unchanged" });
+  const ancestors = inputs.at(-1)?.context.ancestors;
+  assert.ok(ancestors);
+  assert.equal(ancestors.n2.output, "fixed");
+  assert.deepEqual(ancestors.n1.output, {
+    summary: "contract",
+    items: ["content"],
+  });
+  assert.deepEqual(ancestors.n4.output, { passed: true, feedback: "ok" });
+  assert.equal(ancestors.n6, undefined);
+  assert.deepEqual((await api.history())[0].events, [
+    ...first.events,
+    ...second,
+  ]);
+  assert.deepEqual(
+    await savedEvents(await api.request("runs/" + id + "/events?attempt=2")),
+    second,
+  );
+  assert.equal(calls.length, 8);
+});
 
 async function listen(handler: RequestListener) {
   const server = createServer(handler);
@@ -126,7 +210,7 @@ async function readRun(response: Response) {
   assert.match(terminal.runId, /^[a-f0-9-]{36}$/);
   assert.ok(
     events.every((event) =>
-      ["start", "done", "finish", "error"].includes(event.type),
+      ["start", "done", "skip", "finish", "error"].includes(event.type),
     ),
   );
   return { events: events as RunEvent[], terminal };

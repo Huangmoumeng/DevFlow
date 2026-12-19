@@ -129,7 +129,7 @@ export async function proposePatch(
 ) {
   if (run.events.at(-1)?.type !== "finish")
     throw new PatchError("请先完成审查并保存运行结果", 409);
-  const event = run.events.find(
+  const event = run.events.findLast(
     (e) => e.type === "done" && e.id === input.nodeId,
   );
   const target = event?.citations?.[input.citationIndex];

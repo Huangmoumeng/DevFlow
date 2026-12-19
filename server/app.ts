@@ -18,6 +18,8 @@ import { summarizeMetrics, type NodeMetric } from "../shared/metrics.ts";
 
 import {
   flowSchema,
+  committed,
+  reusable,
   executionMode,
   defaultModeChanged,
   usesModel,
@@ -43,7 +45,7 @@ export function createApp(env: NodeJS.ProcessEnv = process.env) {
       (s) =>
         s.modelId &&
         !available.has(s.modelId) &&
-        !completed.some((e) => e.type === "done" && e.id === s.id),
+        !reusable(flow, s.id, completed),
     );
   }
   const missing = { error: "节点引用的模型已删除，请重新选择模型后运行" };
@@ -317,9 +319,6 @@ export function createApp(env: NodeJS.ProcessEnv = process.env) {
     repository?: Repository,
   ) {
     const { run } = stream;
-    const completed = new Map<string, string>();
-    for (const event of run.events)
-      if (event.type === "done") completed.set(event.id!, event.text!);
     const offset = run.events.length;
     const began = performance.now();
     const priorMs = run.metrics?.durationMs ?? 0;
@@ -334,7 +333,7 @@ export function createApp(env: NodeJS.ProcessEnv = process.env) {
     function emit(event: RunEvent) {
       if (!collecting) return;
       run.events.push(event);
-      if (event.type === "start" || event.type === "done") {
+      if (event.type === "start" || committed(event)) {
         run.metrics = measure();
         try {
           // Commit each sibling independently before a done frame or downstream work.
@@ -373,7 +372,7 @@ export function createApp(env: NodeJS.ProcessEnv = process.env) {
         (metric) => {
           if (collecting) metrics.push(metric);
         },
-        completed,
+        run.events.slice(0, offset),
       );
     } catch (error) {
       const failure = classifyFailure(error, controller.signal);
@@ -384,7 +383,10 @@ export function createApp(env: NodeJS.ProcessEnv = process.env) {
           (e) =>
             e.type === "start" &&
             !run.events.some(
-              (done) => done.type === "done" && done.id === e.id,
+              (done) =>
+                done.type === "done" &&
+                done.id === e.id &&
+                done.round === e.round,
             ),
         );
       const nodeId =

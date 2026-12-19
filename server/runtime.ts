@@ -1,0 +1,242 @@
+import { Annotation, END, START, StateGraph } from "@langchain/langgraph";
+import {
+  validateGraph,
+  decisionSchema,
+  artifactSchema,
+  committed,
+  type Flow,
+  type Step,
+  type RunEvent,
+  type Artifact,
+  type Decision,
+} from "../shared/flow.ts";
+import { classifyFailure, ExecutionFailure } from "./failures.ts";
+import type { ModelMetrics, NodeMetric } from "../shared/metrics.ts";
+import type { Agent } from "./engine.ts";
+
+export type AgentContext = {
+  shared?: string;
+  ancestors?: Record<
+    string,
+    { label: string; output: string | Artifact | Decision }
+  >;
+  round: number;
+  previous?: string;
+  feedback?: string;
+  candidates?: Record<string, string>;
+};
+type Outputs = Record<string, RunEvent>;
+const state = Annotation.Root({
+  results: Annotation<Outputs>({
+    reducer: (a, b) => ({ ...a, ...b }),
+    default: () => ({}),
+  }),
+});
+
+// Validate the entire response before publishing or acting on a model decision.
+function structured(
+  step: Step,
+  text: string,
+  context: AgentContext,
+  metrics: ModelMetrics,
+) {
+  if (step.role !== "condition" && !step.format) return {};
+  metrics.jsonCompliant = false;
+  try {
+    const value: unknown = JSON.parse(
+      text.trim().replace(/^```(?:json)?\s*([\s\S]*?)\s*```$/i, "$1"),
+    );
+    if (step.role !== "condition") {
+      const artifact = artifactSchema.parse(value);
+      metrics.jsonCompliant = true;
+      return { artifact, text: JSON.stringify(artifact) };
+    }
+    const decision = decisionSchema.parse(value);
+    const targets = decision.targets ?? [];
+    if (
+      new Set(targets).size !== targets.length ||
+      targets.some((id) => !Object.hasOwn(context.candidates ?? {}, id))
+    )
+      throw Error();
+    metrics.jsonCompliant = true;
+    const branch = decision.passed
+      ? ("pass" as const)
+      : context.round > (step.maxRevisions ?? 0)
+        ? ("fail" as const)
+        : undefined;
+    return { decision, branch, text: JSON.stringify(decision) };
+  } catch {
+    throw new ExecutionFailure("invalid_output", step.id);
+  }
+}
+
+// A skipped task still reaches the LangGraph barrier. Only active paths
+// contribute data to a join, including when two arms have different lengths.
+function inputsFor(flow: Flow, step: Step, results: Outputs) {
+  const incoming = flow.links.filter((e) => e.target === step.id);
+  const active = incoming.filter((e) => {
+    const result = results[e.source];
+    return result?.type === "done" && (!e.branch || e.branch === result.branch);
+  });
+  const blocked =
+    incoming.some((e) => e.branch) && !active.some((e) => e.branch);
+  return {
+    skip: blocked || (!!incoming.length && !active.length),
+    ids: active.map((e) => e.source),
+  };
+}
+
+export async function execute(
+  flow: Flow,
+  agent: Agent,
+  emit: (event: RunEvent) => void,
+  signal: AbortSignal,
+  onMetric?: (metric: NodeMetric) => void,
+  history: readonly RunEvent[] = [],
+) {
+  const parents = validateGraph(flow);
+  const steps = new Map(flow.steps.map((s) => [s.id, s]));
+  const key = (id: string, round = 1) => id + ":" + round;
+  const cache = new Map(
+    history.filter(committed).map((e) => [key(e.id!, e.round), e]),
+  );
+  async function invoke(
+    step: Step,
+    results: Outputs,
+    round = 1,
+    feedback?: string,
+  ): Promise<RunEvent> {
+    signal.throwIfAborted();
+    const cached = cache.get(key(step.id, round));
+    if (cached) return cached;
+    const { skip, ids } = inputsFor(flow, step, results);
+    if (skip) {
+      const event = { type: "skip", id: step.id } as const;
+      emit(event);
+      return event;
+    }
+    const context: AgentContext = {
+      round,
+      shared: flow.context || undefined,
+      feedback,
+      previous: results[step.id]?.text,
+    };
+    if (step.role === "condition")
+      context.candidates = Object.fromEntries(
+        ids.map((id) => [id, steps.get(id)!.label]),
+      );
+    if (step.includeAncestors) {
+      const visible = new Set(ids);
+      for (const id of visible) {
+        for (const parent of inputsFor(flow, steps.get(id)!, results).ids)
+          visible.add(parent);
+      }
+      context.ancestors = Object.fromEntries(
+        [...visible].map((id) => {
+          const e = results[id];
+          return [
+            id,
+            {
+              label: steps.get(id)!.label,
+              output: e.artifact ?? e.decision ?? e.text!,
+            },
+          ];
+        }),
+      );
+    }
+    const upstream = Object.fromEntries(
+      ids.map((id) => [id, results[id].text!]),
+    );
+    const identity = {
+      id: step.id,
+      ...(round > 1 || step.role === "condition" ? { round } : {}),
+    };
+    emit({ type: "start", ...identity });
+    const began = performance.now();
+    const measured: ModelMetrics = { requests: 0 };
+    let event: RunEvent;
+    try {
+      const output = await agent(
+        step,
+        flow.task,
+        upstream,
+        signal,
+        measured,
+        context,
+      );
+      signal.throwIfAborted();
+      const result = typeof output === "string" ? { text: output } : output;
+      event = {
+        type: "done",
+        ...identity,
+        ...result,
+        ...structured(step, result.text, context, measured),
+      };
+    } catch (error) {
+      onMetric?.({
+        ...measured,
+        nodeId: step.id,
+        round: identity.round,
+        durationMs: performance.now() - began,
+        outcome: "error",
+      });
+      throw classifyFailure(error, signal, step.id);
+    }
+    onMetric?.({
+      ...measured,
+      nodeId: step.id,
+      round: identity.round,
+      durationMs: performance.now() - began,
+      outcome: "done",
+    });
+    emit(event);
+    return event;
+  }
+
+  async function runStep(step: Step, results: Outputs) {
+    // A review owns its revisable inputs exclusively. Publish their latest
+    // versions to other graph tasks only once the bounded loop has settled.
+    const changes: Outputs = {};
+    let decision = await invoke(step, results);
+    for (
+      let i = 1;
+      i <= (step.maxRevisions ?? 0) && decision.decision?.passed === false;
+      i++
+    ) {
+      const { feedback, targets } = decision.decision;
+      const active = inputsFor(flow, step, results).ids;
+      for (const id of targets?.length ? targets : active) {
+        changes[id] = await invoke(
+          steps.get(id)!,
+          { ...results, ...changes },
+          i + 1,
+          feedback,
+        );
+      }
+      decision = await invoke(
+        step,
+        { ...results, ...changes, [step.id]: decision },
+        i + 1,
+        feedback,
+      );
+    }
+    return { results: { ...changes, [step.id]: decision } };
+  }
+  const graph = new StateGraph(state);
+  const nodes = Object.fromEntries(
+    flow.steps.map((step) => [
+      step.id,
+      ({ results }: typeof state.State) => runStep(step, results),
+    ]),
+  );
+  const builder = graph.addNode(nodes);
+  for (const { id } of flow.steps) {
+    const deps = parents.get(id)!;
+    builder.addEdge(deps.length ? deps : START, id);
+    if (!flow.links.some((e) => e.source === id)) builder.addEdge(id, END);
+  }
+  await builder
+    .compile()
+    .invoke({ results: {} }, { signal, maxConcurrency: 4 });
+  emit({ type: "finish" });
+}

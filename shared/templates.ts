@@ -29,6 +29,12 @@ export const nodePresets: Record<Role, Preset> = {
       "将需求与上游结果整理成简洁的 Markdown 文档。列出使用条件、操作步骤、示例和常见错误，把未经验证的信息标为待确认。",
   },
   static: preset(staticStep, "本地解析 JS/TS，需要选择文件"),
+  condition: {
+    label: "条件分支",
+    description: "审核上游，按结果分流或退回修改",
+    prompt:
+      "根据需求和验收条件判断上游方案是否通过。未通过时给出可执行的修改意见，并指出需要修改的上游节点。",
+  },
   custom: {
     label: "自定义任务",
     description: "自行编写角色提示词",
@@ -66,7 +72,58 @@ function staged(task: string, ...stages: Role[][]): Flow {
   return { task, steps, links };
 }
 
+export const feedbackFlow: Flow = {
+  task: example.task,
+  context:
+    "评论接口使用 content 和 parentId。仅作者或管理员可删除，无权限返回 403。",
+  steps: [
+    {
+      ...example.steps[0],
+      label: "接口契约",
+      format: "artifact",
+      prompt: "将需求和共享约束整理为接口契约，列明字段、权限和验收条件。",
+    },
+    {
+      ...example.steps[1],
+      prompt: "依据接口契约给出 React 组件和请求代码，说明权限失败的处理。",
+    },
+    example.steps[2],
+    {
+      id: "n4",
+      role: "condition",
+      label: "联调验收",
+      prompt:
+        "核对前后端方案和接口契约。字段、权限和错误处理一致才通过。指出需要修改的节点和具体修正意见。",
+      includeAncestors: true,
+      maxRevisions: 2,
+      position: { x: 180, y: 365 },
+    },
+    {
+      id: "n5",
+      role: "docs",
+      label: "交付汇总",
+      prompt: "基于最新前后端方案和契约，汇总已通过审查的实现草案与待验证项。",
+      includeAncestors: true,
+      position: { x: 0, y: 580 },
+    },
+    {
+      id: "n6",
+      role: "test",
+      label: "待解决问题",
+      prompt: "列出验收未通过的原因、影响与人工核对清单。不得声称已经通过。",
+      includeAncestors: true,
+      position: { x: 360, y: 580 },
+    },
+  ],
+  links: [
+    ...example.links,
+    { source: "n4", target: "n5", branch: "pass" },
+    { source: "n4", target: "n6", branch: "fail" },
+  ],
+};
+
 export const templates = [
+  { name: "全栈联调与反馈", flow: feedbackFlow },
   { name: "全栈功能开发", flow: example },
   {
     name: "前端页面开发",
@@ -136,7 +193,7 @@ export function insertTemplate(flow: Flow, block: Flow): Flow {
     Math.min(...flow.steps.map((s) => s.position.y)) -
     Math.min(...block.steps.map((s) => s.position.y));
   return {
-    task: flow.task,
+    ...flow,
     steps: [
       ...flow.steps,
       ...block.steps.map((s) => ({
@@ -148,6 +205,7 @@ export function insertTemplate(flow: Flow, block: Flow): Flow {
     links: [
       ...flow.links,
       ...block.links.map((e) => ({
+        ...e,
         source: ids.get(e.source)!,
         target: ids.get(e.target)!,
       })),

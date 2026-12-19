@@ -4,6 +4,7 @@ import {
   BookOpen,
   ChevronDown,
   FileSearch,
+  GitBranch,
   GripVertical,
   LayoutTemplate,
   ListChecks,
@@ -30,6 +31,7 @@ export const icons = {
   api: Server,
   review: ScanLine,
   static: FileSearch,
+  condition: GitBranch,
   test: TestTubeDiagonal,
   docs: BookOpen,
   custom: Bot,
@@ -47,7 +49,7 @@ function Preview({ flow }: { flow: Flow }) {
       s.id,
       {
         x: 26 + (s.position.x - centerX) / 12,
-        y: 26 + (s.position.y - centerY) / 10,
+        y: 26 + (s.position.y - centerY) / Math.max(10, centerY / 19),
       },
     ]),
   );
@@ -87,6 +89,8 @@ function Preview({ flow }: { flow: Flow }) {
 }
 
 function route(flow: Flow) {
+  if (flow.steps.some((s) => s.role === "condition"))
+    return "契约 → 前后端 → 验收 · 最多修改 2 次";
   const rows = new Map<number, string[]>();
   for (const step of flow.steps) {
     const y = step.position.y;
@@ -132,7 +136,7 @@ export function Library({
       !confirm(
         "用「" +
           name +
-          "」替换当前需求、节点和连线？未保存的画布修改将丢失。已选文件和模型列表会保留，新节点使用默认配置。",
+          "」替换当前需求、共享上下文、节点和连线？未保存的画布修改将丢失。已选文件和模型列表会保留，新节点使用默认配置。",
       )
     )
       return;

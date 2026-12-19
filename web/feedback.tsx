@@ -1,0 +1,173 @@
+import type { Flow, Step, RunEvent } from "../shared/flow";
+import "./feedback.css";
+
+export function OutputSettings({
+  step,
+  flow,
+  locked,
+  update,
+}: {
+  step: Step;
+  flow: Flow;
+  locked: boolean;
+  update: (fields: Partial<Step>) => void;
+}) {
+  const condition = step.role === "condition";
+  const upstream = flow.steps.filter((s) =>
+    flow.links.some((e) => e.source === s.id && e.target === step.id),
+  );
+  return (
+    <div className="outputs">
+      {condition ? (
+        <>
+          <label>
+            最多退回修改
+            <select
+              disabled={locked}
+              value={step.maxRevisions ?? 0}
+              onChange={(e) => update({ maxRevisions: Number(e.target.value) })}
+            >
+              <option value={0}>0 次 · 只分支</option>
+              {[1, 2, 3].map((i) => (
+                <option key={i} value={i}>
+                  {i} 次 · 最多审核 {i + 1} 轮
+                </option>
+              ))}
+            </select>
+          </label>
+          <p>
+            绿色出口为通过，橙色出口为未通过。请分别连线。审查返回
+            passed、feedback 和可选的 targets。
+          </p>
+          {!!step.maxRevisions && (
+            <p>
+              可退回的直接上游为{" "}
+              {upstream.map((s) => s.label).join("、") || "（尚未连接）"}
+              。这些角色只能连向本节点。达到上限仍未通过时走橙色出口。
+            </p>
+          )}
+          <p>演示模式首轮固定退回第一个上游，第二轮固定通过。</p>
+        </>
+      ) : (
+        <>
+          <label>
+            输出格式
+            <select
+              disabled={locked}
+              value={step.format ?? "text"}
+              onChange={(e) =>
+                update({
+                  format:
+                    e.target.value === "artifact" ? "artifact" : undefined,
+                })
+              }
+            >
+              <option value="text">自动 · 文本或源码审查引用</option>
+              <option value="artifact">结构化 JSON · 摘要和要点</option>
+            </select>
+          </label>
+          {step.format && (
+            <p>
+              模型必须提供 summary 字符串和非空 items
+              字符串数组。结构化节点只接收上下文和上游数据，不直接读取文件。
+            </p>
+          )}
+        </>
+      )}
+      <label className="ancestor-choice">
+        <input
+          type="checkbox"
+          disabled={locked}
+          checked={!!step.includeAncestors}
+          onChange={(e) =>
+            update({ includeAncestors: e.target.checked || undefined })
+          }
+        />
+        读取全部上游的最新结果
+      </label>
+      <p>
+        {step.includeAncestors
+          ? "包括当前路径上的间接上游，可能增加模型费用。"
+          : "默认仅传递直接上游结果。"}
+        独立分支互不可见。
+      </p>
+    </div>
+  );
+}
+
+export function RoundResults({
+  events,
+  flow,
+}: {
+  events: RunEvent[];
+  flow: Flow;
+}) {
+  const done = events.filter((e) => e.type === "done");
+  return (
+    <>
+      {done.map((e, i) => {
+        const reason = e.decision;
+        const outcome =
+          e.branch === "pass"
+            ? "通过"
+            : e.branch === "fail"
+              ? "未通过"
+              : "退回修改";
+        const row = (
+          <>
+            {reason ? (
+              <div className={"verdict " + (e.branch ?? "retry")}>
+                <b>
+                  第 {e.round ?? 1} 轮 · {outcome}
+                </b>
+                <p>{reason.feedback}</p>
+                {!e.branch && (
+                  <small>
+                    退回给{" "}
+                    {reason.targets?.length
+                      ? reason.targets
+                          .map(
+                            (id) => flow.steps.find((s) => s.id === id)?.label,
+                          )
+                          .join("、")
+                      : "全部有效上游"}
+                  </small>
+                )}
+              </div>
+            ) : e.artifact ? (
+              <>
+                <p>{e.artifact.summary}</p>
+                <ul>
+                  {e.artifact.items.map((v, j) => (
+                    <li key={j}>{v}</li>
+                  ))}
+                </ul>
+              </>
+            ) : (
+              <pre>{e.text}</pre>
+            )}
+            {(e.artifact || reason) && (
+              <details className="json-view">
+                <summary>查看 JSON</summary>
+                <pre>{JSON.stringify(e.artifact ?? reason, null, 2)}</pre>
+              </details>
+            )}
+          </>
+        );
+        if (!reason && done.length > 1 && i < done.length - 1)
+          return (
+            <details key={i}>
+              <summary>第 {e.round ?? 1} 轮原稿</summary>
+              {row}
+            </details>
+          );
+        return (
+          <div key={i}>
+            {!reason && e.round && <small>第 {e.round} 轮修订稿</small>}
+            {row}
+          </div>
+        );
+      })}
+    </>
+  );
+}

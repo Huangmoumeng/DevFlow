@@ -4,8 +4,26 @@ import { z } from "zod";
 
 export const nodeIdSchema = z.string().regex(/^n[a-z0-9-]{1,50}$/);
 const id = nodeIdSchema;
+export const decisionSchema = z
+  .object({
+    passed: z.boolean(),
+    feedback: z.string().trim().min(1).max(2000),
+    targets: z.array(id).max(12).optional(),
+  })
+  .strict()
+  .refine((d) => !d.passed || !d.targets?.length);
+export const artifactSchema = z
+  .object({
+    summary: z.string().trim().min(1).max(2000),
+    items: z.array(z.string().trim().min(1).max(1500)).min(1).max(20),
+  })
+  .strict();
+export type Decision = z.infer<typeof decisionSchema>;
+export type Artifact = z.infer<typeof artifactSchema>;
+export const branchSchema = z.enum(["pass", "fail"]);
 export const flowSchema = z.object({
   task: z.string().trim().min(1).max(4000),
+  context: z.string().max(4000).optional(),
   steps: z
     .array(
       z.object({
@@ -19,7 +37,11 @@ export const flowSchema = z.object({
           "docs",
           "custom",
           "static",
+          "condition",
         ]),
+        maxRevisions: z.number().int().min(0).max(3).optional(),
+        format: z.literal("artifact").optional(),
+        includeAncestors: z.boolean().optional(),
         modelId: z.uuid().optional(),
         label: z.string().trim().min(1).max(32),
         prompt: z.string().trim().min(1).max(3000),
@@ -28,7 +50,11 @@ export const flowSchema = z.object({
     )
     .min(1)
     .max(12),
-  links: z.array(z.object({ source: id, target: id })).max(66),
+  links: z
+    .array(
+      z.object({ source: id, target: id, branch: branchSchema.optional() }),
+    )
+    .max(66),
 });
 export type Flow = z.infer<typeof flowSchema>;
 export type Step = Flow["steps"][number];
@@ -59,7 +85,11 @@ export function defaultModeChanged(run: Run, current: string) {
 }
 export const runEventSchema = z
   .object({
-    type: z.enum(["start", "done", "error", "finish"]),
+    type: z.enum(["start", "done", "skip", "error", "finish"]),
+    round: z.number().int().min(1).max(4).optional(),
+    decision: decisionSchema.optional(),
+    artifact: artifactSchema.optional(),
+    branch: branchSchema.optional(),
     id: id.optional(),
     text: z.string().optional(),
     code: z.string().optional(),
@@ -68,7 +98,7 @@ export const runEventSchema = z
   })
   .refine((event) => {
     if (event.citations && event.type !== "done") return false;
-    if (event.type === "start") return !!event.id;
+    if (event.type === "start" || event.type === "skip") return !!event.id;
     if (event.type === "done") return !!event.id && !!event.text;
     if (event.type === "error") return !event.id && !!event.text;
     return !event.id;
@@ -176,7 +206,26 @@ export function currentEvents(events: RunEvent[]) {
   const previous = events.findLastIndex(
     (e, i) => e.type === "error" && i < events.length - 1,
   );
-  return events.filter((e, i) => i > previous || e.type === "done");
+  return events.filter((e, i) => i > previous || committed(e));
+}
+export function committed(e: RunEvent) {
+  return e.type === "done" || e.type === "skip";
+}
+// Earlier drafts of a pending feedback loop may still be called again.
+export function reusable(flow: Flow, id: string, events: RunEvent[]) {
+  if (!events.some((e) => e.id === id && committed(e))) return false;
+  return !flow.steps.some(
+    (gate) =>
+      gate.maxRevisions &&
+      (gate.id === id ||
+        flow.links.some(
+          (edge) => edge.source === id && edge.target === gate.id,
+        )) &&
+      !events.some((e) => e.id === gate.id && (e.branch || e.type === "skip")),
+  );
+}
+export function rejected(events: RunEvent[]) {
+  return events.some((e) => e.branch === "fail");
 }
 export const pageSize = 10;
 export const historySchema = z.array(runSchema).max(pageSize);
@@ -233,12 +282,44 @@ export function validateGraph(flow: Flow) {
   const ids = new Set(flow.steps.map((s) => s.id));
   if (ids.size !== flow.steps.length) throw Error("节点编号重复");
   const parents = new Map(flow.steps.map((s) => [s.id, [] as string[]]));
-  for (const { source, target } of flow.links) {
+  const steps = new Map(flow.steps.map((s) => [s.id, s]));
+  for (const { source, target, branch } of flow.links) {
     if (!ids.has(source) || !ids.has(target))
       throw Error("连线指向不存在的节点");
     const list = parents.get(target)!;
     if (list.includes(source)) throw Error("连线重复");
+    if ((steps.get(source)?.role === "condition") !== !!branch)
+      throw Error("只有条件节点的出口需要指定通过或未通过");
     list.push(source);
+  }
+  for (const step of flow.steps) {
+    if (step.format && (step.role === "condition" || step.role === "static"))
+      throw Error("条件与静态检查节点使用固定输出格式");
+    if (step.role !== "condition") {
+      if (step.maxRevisions !== undefined)
+        throw Error("只有条件节点可配置修改次数");
+      continue;
+    }
+    const incoming = parents.get(step.id)!;
+    const limit = step.maxRevisions ?? 0;
+    if (!Number.isInteger(limit) || limit < 0 || limit > 3)
+      throw Error("退回修改次数必须是 0 至 3 的整数");
+    if (!incoming.length) throw Error("请先连接条件节点的上游");
+    const outlets = new Set(
+      flow.links.filter((e) => e.source === step.id).map((e) => e.branch),
+    );
+    if (outlets.size !== 2) throw Error("请分别连接条件节点的通过和未通过出口");
+    if (step.maxRevisions) {
+      for (const source of incoming) {
+        const parent = steps.get(source)!;
+        if (
+          parent.role === "static" ||
+          parent.role === "condition" ||
+          flow.links.some((e) => e.source === source && e.target !== step.id)
+        )
+          throw Error("启用反馈时，直接上游必须是只连接到此条件的普通角色节点");
+      }
+    }
   }
   const seen = new Set<string>();
   while (seen.size < ids.size) {
@@ -278,6 +359,7 @@ export function nodeStatus(
 ) {
   const last = events.findLast((e) => e.id === nodeId);
   if (last?.type === "done") return "done";
+  if (last?.type === "skip") return "skipped";
   const stopped =
     events.at(-1)?.type === "error" || (!running && events.length > 0);
   if (last?.type === "start") return stopped ? "interrupted" : "start";
