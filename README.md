@@ -2,7 +2,7 @@
 
 **基于 LangGraph 的多角色工作流编排器**，在本地运行。用 React Flow 连接角色节点，后端将画布编译成 LangGraph.js 执行图，按依赖传递需求和上游输出。
 
-[只读审查演示](#只读仓库审查) · [简历与面试说明](docs/interview.md)
+[只读审查演示](#只读仓库审查) · [可验证补丁提案](#可验证补丁提案) · [简历与面试说明](docs/interview.md)
 
 ![DevFlow 工作台](docs/editor.png)
 
@@ -53,6 +53,26 @@ LangGraph 负责依赖调度。应用层在 SQLite 的 `checkpoints` 表中为�
 - 源文件原文不会作为附件写入草稿、检查点或历史。未完成的审查保存所选文件的相对路径与摘要，成功后仅保留角色输出和相关引用。输出可能包含原文片段，请勿提交机密或无权分享的文件。
 - 审查结果每个节点包含 1–8 条观察，每条引用一段最多 20 行的非空范围。服务端校验文件编号和行号，拒绝不存在的引用。内容和结论是否相符仍需人工核实。
 
+## 可验证补丁提案
+
+成功保存审查后，可以在「运行结果」或「历史」中针对一条引用生成补丁。每份提案只修改一个文件的一段原始行。所有修改都在内存副本上进行，浏览器导出统一差异文件，DevFlow 不会写入原仓库。
+
+### 无密钥演示
+
+1. 在演示模式下，选择「只读导入仓库」，打开本项目的 `examples/patch` 目录，勾选 [cart.ts](examples/patch/cart.ts)。填写「检查购物车小计计算，去掉调试日志」，运行审查。
+2. 点击引用旁的「补丁提案」，再点击「生成演示建议」。本地规则会建议删除独占一行、仅打印固定字符串的 `console.log` 或 `console.debug`。其他情况可以手动编辑替换文本并点击「验证修改」。
+3. 核对红绿差异和 SHA-256，勾选确认框后导出 `cart.ts.patch`。编辑替换文本会清除验证结果和确认状态。刷新后如需再次提案，重新勾选同路径、同内容的文件即可。
+4. 如需独立检查，在 DevFlow 根目录使用 `git apply --check --directory=examples/patch cart.ts.patch`，把末尾的文件名换成实际下载路径。若导入的是整个 Git 仓库，可省略 `--directory` 参数。此命令只检查当前文件能否应用差异。磁盘上的文件或 Git 换行配置可能与浏览器快照不同。
+
+![只读审查后的差异预览与确认导出](docs/patch-preview.png)
+
+### 验证范围
+
+- **来源**　服务端按运行 ID、节点编号和引用序号读取已保存的审查结果，重新计算所选文件的 SHA-256。路径或内容与引用不符时拒绝请求。提案基于勾选时的文本快照，浏览器不会自动追踪磁盘变化。
+- **生成**　模型建议需再次确认，向当前配置的模型发送目标文件全文、目标引用和该节点的审查意见，可能产生额外费用。这次调用独立于原工作流，不计入原运行指标。手动验证仅向本地服务发送文件和替换文本。提案与 diff 不写入历史。
+- **边界**　模型仅返回 `path`、`start`、`end`、`digest`、`replacement`，也可返回 `null` 放弃修改。前四项必须与原引用完全一致。起止行从 1 开始且均包含在内。替换文本最多 100 行、12 KiB，空字符串表示删除。结果文件继续遵守导入限制。
+- **回放**　服务端构造修改后的文本，生成带上下文的 unified diff，再在原快照上严格回放并比较结果。JS/TS 系列文件用 Rolldown 的解析器检查修改后全文的语法，其他语言显示「未检查此语言语法」。验证不覆盖类型、业务行为或测试结果。补丁包含上下文代码，分享前请核对内容。
+
 ## 可选的模型模式
 
 把 `.env.example` 复制成根目录的 `.env`，设置 `OPENAI_API_KEY` 和可用的 `OPENAI_MODEL`，重启后端。可选的 `OPENAI_BASE_URL` 用于兼容 Chat Completions 的服务。只使用信任的服务地址，环境变量优先于文件配置。
@@ -88,6 +108,7 @@ LangGraph 负责依赖调度。应用层在 SQLite 的 `checkpoints` 表中为�
 - [server/index.ts](server/index.ts) 加载环境并启动本地服务。[server/app.ts](server/app.ts) 创建 Express 应用，每个实例独立管理 SQLite 连接和运行状态。
 - [server/store.ts](server/store.ts) 管理 SQLite 文档版本与历史分页。
 - [server/streams.ts](server/streams.ts) 管理 SSE 订阅、心跳、按序号重放与终态确认。
+- [server/patch.ts](server/patch.ts) 校验补丁、解析修改后的 JS/TS、生成和回放差异。[web/patch.tsx](web/patch.tsx) 提供编辑、预览、确认和导出。
 - [scripts/smoke.mjs](scripts/smoke.mjs) 用临时数据库和无头浏览器测试主流程。
 
 ## 接口与边界
@@ -97,6 +118,7 @@ LangGraph 负责依赖调度。应用层在 SQLite 的 `checkpoints` 表中为�
 - `GET /api/flow` 返回当前草稿和执行模式。
 - `PUT /api/flow` 验证并覆盖单个草稿。
 - `POST /api/runs` 接收完整工作流，以 SSE 返回执行进度和最终保存状态。
+- `POST /api/runs/:runId/patch` 接收 `nodeId`、从 0 开始的 `citationIndex` 和 `source: {path, text}`。生成建议使用 `kind: "suggest"` 与 `allowModel`，手动验证使用 `kind: "manual"` 与 `replacement`。响应包含结构化修改、差异文本、结果摘要、语法状态和提案来源。[共享契约](shared/patch.ts)规定字段。模型未授权返回 403，找不到引用返回 404，快照不匹配返回 409，无法验证提案返回 422。
 - `GET /api/runs/active` 返回 `{run}`，空闲时为 `{ "run": null }`。`GET /api/runs/:runId` 查询单次运行的当前快照。刷新时浏览器优先连接正在执行的任务，标签页只在会话存储中暂存待确认的运行 ID。
 - `GET /api/runs/:runId/events?attempt=1&afterSeq=3` 通过 SSE 补发第 1 次执行中序号大于 3 的事件。若仍在执行，补发后继续实时推送。省略 `attempt` 默认订阅最新一次执行。
 - `POST /api/runs/:runId/cancel` 接受 `{"attempt":1}`，也支持用 `{}` 取消当前执行。建议带上次数，避免旧页面误取消后续尝试。202 表示已接收取消请求，实际结果由 SSE 或历史确认。参数错误返回 400，记录不存在返回 404，已结束或次数不匹配返回 409。取消会中止本地执行并向模型请求传递中止信号，服务商已经处理的请求仍可能计费。
@@ -185,6 +207,7 @@ npm run eval -- --from .data/eval/live.json --adjudications review-decisions.jso
 
 - `npm run test:dist` 在构建后用临时目录和随机端口验证跨目录启动、静态资源、API、数据库及运行历史。另一个测试强制终止运行中的服务，重启后通过续跑接口验证已提交的节点不会再发起调用。
 - 开发测试先使用完整的 `npm ci` 安装依赖。`npm test` 包含 [API 集成测试](server/api.test.ts)，用本地假模型验证错误分类、日志脱敏、节点中止和恢复，无需真实密钥。
+- [补丁测试](server/patch.test.ts)和浏览器导出测试需要 Git。它们在临时目录中用 `git apply --check` 检查生成的补丁，覆盖 CRLF、UTF-8 BOM、文件末尾无换行、中文和空格路径。运行 DevFlow 本身无需安装 Git。
 - `npm run build` 后运行 `npm run smoke`，用编译后的服务、临时数据库和随机端口验证浏览器流程。默认使用本机 Edge，可设置 `BROWSER_CHANNEL=chrome` 切换 Chrome。测试会主动触发一次写入失败，日志中的 `run.save_failed` 属于预期行为。
 
 ## 后续里程碑

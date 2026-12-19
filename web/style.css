@@ -471,6 +471,130 @@ pre {
   background: #e3ddff;
   color: #392592;
 }
+.finding {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+  align-items: start;
+  gap: 8px;
+  border-top: 1px solid var(--border);
+  padding: 4px 0;
+}
+.finding .citation {
+  border: 0;
+}
+.finding .citation[open] {
+  grid-column: 1 / -1;
+}
+.patch-action {
+  padding: 6px 8px;
+  font-size: 12px;
+  color: var(--accent);
+}
+.patch-dialog {
+  color: inherit;
+  width: min(820px, 94vw);
+  max-height: 90dvh;
+  padding: clamp(14px, 3vw, 26px);
+  border: 1px solid var(--border);
+  border-radius: 16px;
+  box-shadow: 0 18px 64px #14224730;
+  overflow-wrap: anywhere;
+}
+.patch-dialog::backdrop {
+  background: #0d13275c;
+}
+.patch-dialog h3 {
+  font-size: 18px;
+}
+.patch-edit {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 16px;
+}
+.patch-edit pre,
+.patch-edit textarea {
+  font:
+    13px/1.65 Consolas,
+    monospace;
+  white-space: pre;
+  overflow: auto;
+  tab-size: 2;
+  height: 110px;
+  padding: 10px;
+  margin: 8px 0;
+}
+.patch-tools,
+.patch-checks,
+.patch-approval {
+  display: flex;
+  gap: 8px;
+  align-items: center;
+}
+.patch-error {
+  color: #a52a36;
+  background: #fff1f1;
+  border-radius: 8px;
+  padding: 10px;
+}
+.patch-checks {
+  color: #116949;
+  font-size: 13px;
+  font-weight: 600;
+  padding-top: 8px;
+}
+.patch-hash {
+  font-size: 12px;
+  color: #58617a;
+  border: none;
+  padding: 8px 0;
+}
+.patch-diff {
+  border: 1px solid var(--border);
+  background: #fbfcff;
+  white-space: pre;
+  tab-size: 2;
+  overflow: auto;
+  max-height: 32vh;
+  margin: 6px 0;
+  padding: 8px 0;
+}
+.patch-diff span {
+  display: block;
+  min-width: 100%;
+  width: max-content;
+  padding: 0 12px;
+}
+.patch-diff .add {
+  background: #e1f7ea;
+  color: #12583c;
+}
+.patch-diff .remove {
+  background: #ffe7e6;
+  color: #962339;
+}
+.patch-diff .meta {
+  color: #4b47ab;
+  background: #eeedfc;
+}
+.patch-approval {
+  margin-bottom: 14px;
+  cursor: pointer;
+}
+.patch-approval input {
+  width: auto;
+  margin: 0;
+  accent-color: var(--accent);
+}
+@media (max-width: 640px) {
+  .patch-edit {
+    grid-template-columns: minmax(0, 1fr);
+    gap: 0;
+  }
+  .patch-edit pre,
+  .patch-edit textarea {
+    height: 92px;
+  }
+}
 .repository pre,
 .citation pre {
   max-height: 260px;

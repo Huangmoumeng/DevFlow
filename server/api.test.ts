@@ -18,6 +18,7 @@ import {
   type RunEvent,
 } from "../shared/flow.ts";
 import { createApp } from "./app.ts";
+import { verifiedPatchSchema } from "../shared/patch.ts";
 
 const flow = { task: "API test", steps: [example.steps[0]], links: [] };
 
@@ -693,6 +694,146 @@ const source = {
   path: "src/example.ts",
   text: "// private source marker\r\n// TODO: verify input\r\nreturn 2;",
 };
+
+test("patch API uses durable review citations, requires fresh consent and only sends the referenced file", async (t) => {
+  const logs = captureFailures(t);
+  const file = {
+    path: "src/value.ts",
+    text: "// input\nexport const count = 1;\n",
+  };
+  const other = { path: "src/other.ts", text: "// unrelated private marker" };
+  const calls: string[] = [];
+  let response = "good";
+  const api = await setup(t, async (req, res) => {
+    let body = "";
+    for await (const part of req) body += part;
+    calls.push(body);
+    const input = JSON.parse(JSON.parse(body).messages.at(-1).content);
+    if (!input.target)
+      return reply(
+        res,
+        JSON.stringify({
+          findings: [
+            { file: 1, start: 1, end: 1, note: "检查注释" },
+            { file: 1, start: 2, end: 2, note: "将初始值改为零" },
+          ],
+        }),
+      );
+    const edit = { ...input.target, replacement: "export const count = 0;" };
+    if (response === "bad digest") edit.digest = "0".repeat(64);
+    if (response === "bad path") edit.path = other.path;
+    if (response === "bad range") edit.start = 1;
+    if (response === "bad syntax") edit.replacement = "const = ;";
+    if (response === "malformed") return reply(res, "private raw reply");
+    if (response === "none") return reply(res, "null");
+    if (response === "truncated")
+      return reply(res, "private partial output", "length");
+    reply(res, JSON.stringify(edit));
+  });
+  const { terminal } = await readRun(
+    await api.request("runs", "POST", {
+      ...flow,
+      review: { files: [file, other], allowModel: true },
+    }),
+  );
+  assert.equal(terminal.type, "saved");
+  const before = await api.history();
+  await api.restart();
+  const path = "runs/" + terminal.runId + "/patch";
+  const target = { nodeId: "n1", citationIndex: 1, source: file };
+  const request = { ...target, kind: "suggest", allowModel: true };
+  const send = (body: unknown) => api.request(path, "POST", body);
+  await assertApiError(
+    await api.request(path, "POST", request, {
+      "Sec-Fetch-Site": "cross-site",
+    }),
+    403,
+  );
+  await assertApiError(await send({ ...request, allowModel: false }), 403);
+  await assertApiError(await send({ ...request, source: other }), 409);
+  await assertApiError(
+    await send({ ...request, source: { ...file, text: file.text + " " } }),
+    409,
+  );
+  await assertApiError(
+    await send({ ...request, source: { ...file, path: "../bad.ts" } }),
+    400,
+  );
+  await assertApiError(await send({ ...request, citationIndex: 2 }), 404);
+  await assertApiError(await send({ ...request, nodeId: "n9" }), 404);
+  await assertApiError(await send({ ...request, digest: "0".repeat(64) }), 400);
+  const manual = await send({
+    ...target,
+    kind: "manual",
+    replacement: "export const count = 42;",
+  });
+  assert.equal(manual.status, 200);
+  assert.equal(verifiedPatchSchema.parse(await manual.json()).origin, "manual");
+  assert.equal(calls.length, 1);
+  const suggested = await send(request);
+  assert.equal(suggested.status, 200);
+  const result = verifiedPatchSchema.parse(await suggested.json());
+  assert.equal(result.edit.digest, before[0].events[1].citations![1].digest);
+  assert.equal(result.origin, "model");
+  assert.match(result.diff, /\+export const count = 0;/);
+  assert.equal(result.syntax, "passed");
+  assert.match(calls[1], /将初始值改为零/);
+  assert.doesNotMatch(calls[1], /unrelated private marker|src\/other.ts/);
+  for (response of [
+    "bad digest",
+    "bad path",
+    "bad range",
+    "bad syntax",
+    "malformed",
+    "none",
+    "truncated",
+  ]) {
+    await assertApiError(
+      await send(request),
+      response === "truncated" ? 502 : 422,
+    );
+  }
+  assert.equal(logs.length, 1);
+  assert.equal(JSON.parse(logs[0]).event, "patch.model_failed");
+  assert.doesNotMatch(logs[0], /private|local-only|count/);
+  assert.deepEqual(await api.history(), before);
+});
+
+test("patch API supports local suggestions and rejects ordinary or incomplete runs", async (t) => {
+  const api = await setup(t);
+  const file = {
+    path: "demo.ts",
+    text: "console.log('debug');\nexport const n=1;\n",
+  };
+  const send = (id: string) =>
+    api.request("runs/" + id + "/patch", "POST", {
+      kind: "suggest",
+      nodeId: "n1",
+      citationIndex: 0,
+      source: file,
+      allowModel: false,
+    });
+  const { terminal } = await readRun(
+    await api.request("runs", "POST", {
+      ...flow,
+      review: { files: [file], allowModel: false },
+    }),
+  );
+  const result = verifiedPatchSchema.parse(
+    await (await send(terminal.runId)).json(),
+  );
+  assert.equal(result.origin, "demo");
+  assert.equal(result.edit.replacement, "");
+  await assertApiError(await send(crypto.randomUUID()), 404);
+  const ordinary = await readRun(await api.run());
+  await assertApiError(await send(ordinary.terminal.runId), 404);
+  captureFailures(t);
+  const pending = await api.run();
+  const id = pending.headers.get("x-run-id")!;
+  await api.request("runs/" + id + "/cancel", "POST", { attempt: 1 });
+  await readRun(pending);
+  await assertApiError(await send(id), 409);
+});
 
 const serial = {
   ...example,

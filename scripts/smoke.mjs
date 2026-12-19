@@ -6,6 +6,7 @@ import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import assert from "node:assert/strict";
 import { once } from "node:events";
+import { execFileSync } from "node:child_process";
 
 const dir = await mkdtemp(join(tmpdir(), "devflow-smoke-"));
 const server = spawn(
@@ -267,6 +268,51 @@ try {
     await cite.locator(".cited").innerText(),
     /2  .*TODO: test boundary/,
   );
+  // Validate, invalidate the first approval, then download exactly the second diff.
+  await page.locator("aside .patch-action").first().click();
+  const dialog = page.getByRole("dialog", { name: "补丁提案" });
+  const editor = dialog.getByLabel("替换文本");
+  assert.match(await editor.inputValue(), /TODO: test boundary/);
+  const verify = dialog.getByRole("button", { name: "验证修改" });
+  await editor.fill("  const = ;");
+  await verify.click();
+  await dialog.getByText(/未通过语法检查/).waitFor();
+  assert.equal(await dialog.locator(".patch-diff").count(), 0);
+  await editor.fill("  const value = 2;");
+  await verify.click();
+  const approve = dialog.getByRole("checkbox");
+  const save = dialog.getByRole("button", { name: "导出 .patch" });
+  await dialog.getByText(/JS\/TS 语法通过/).waitFor();
+  assert.ok(await save.isDisabled());
+  await approve.check();
+  assert.ok(await save.isEnabled());
+  await editor.fill("  // Keep the default for an empty input.");
+  assert.equal(await save.count(), 0);
+  await verify.click();
+  await dialog.getByText(/差异回放一致/).waitFor();
+  assert.ok(await save.isDisabled());
+  assert.equal(await approve.isChecked(), false);
+  await approve.check();
+  const downloaded = page.waitForEvent("download");
+  await save.click();
+  const download = await downloaded;
+  assert.equal(download.suggestedFilename(), "example.ts.patch");
+  const patch = await readFile(await download.path(), "utf8");
+  assert.match(patch, /-  \/\/ TODO: test boundary\n\+  \/\/ Keep the default/);
+  assert.doesNotMatch(patch, /const value = 2/);
+  execFileSync("git", ["-c", "core.autocrlf=false", "apply", "--check", "-"], {
+    cwd: repo,
+    input: patch,
+    windowsHide: true,
+  });
+  await dialog.getByLabel("关闭补丁").click();
+  await page.getByText("历史", { exact: true }).click();
+  await page.locator("article > details > summary").first().click();
+  await page.locator("article .patch-action").first().click();
+  await dialog.getByRole("button", { name: "生成演示建议" }).click();
+  await dialog.getByText(/演示规则仅建议/).waitFor();
+  await page.keyboard.press("Escape");
+  await page.getByText("关闭", { exact: true }).click();
   assert.equal(await readFile(file, "utf8"), original);
   await page.getByText("配置", { exact: true }).click();
   await writeFile(file, original + "// changed\n");
@@ -282,7 +328,29 @@ try {
   await prior.locator("summary").click();
   await prior.getByText(/文件已变更/).waitFor();
   assert.equal(await prior.locator("pre").count(), 0);
+  assert.ok(await page.locator("article .patch-action").first().isDisabled());
   await page.getByText("关闭", { exact: true }).click();
+  // Exercise the documented offline example including a deletion suggestion.
+  const exampleDir = resolve(import.meta.dirname, "../examples/patch");
+  await picker.setInputFiles(exampleDir);
+  await page.getByRole("checkbox", { name: "cart.ts" }).click();
+  await page.getByText("预览 · cart.ts").waitFor();
+  await page
+    .getByLabel("工作流需求")
+    .fill("检查购物车小计计算，去掉调试日志。");
+  await page.getByText("运行审查 (1)").click();
+  await page.getByText("运行完成 · 结果已存入历史").waitFor();
+  await page.locator("aside .patch-action").first().click();
+  await dialog.getByRole("button", { name: "生成演示建议" }).click();
+  await dialog.getByText(/差异回放一致/).waitFor();
+  assert.equal(await editor.inputValue(), "");
+  assert.match(
+    await dialog.locator(".patch-diff .remove").innerText(),
+    /console.debug/,
+  );
+  if (process.env.PATCH_SCREENSHOT)
+    await page.screenshot({ path: process.env.PATCH_SCREENSHOT });
+  await dialog.getByLabel("关闭补丁").click();
   // A model review must ask before sending any source, including repeat runs.
   await page.route("**/api/flow", async (route) => {
     const response = await route.fetch();
@@ -317,7 +385,7 @@ try {
   assert.equal(requests, 1);
   assert.deepEqual(errors, []);
   console.log(
-    "PASS · connections, edit, persistence, execution, pagination, failed save, interrupted nodes, SSE reattach, cancel, manual resume, read-only review, source verification, model consent",
+    "PASS · connections, edit, persistence, execution, pagination, failed save, interrupted nodes, SSE reattach, cancel, manual resume, read-only review, source verification, model consent, patch approval and Git validation",
   );
 } finally {
   await browser?.close();

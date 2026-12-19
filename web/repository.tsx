@@ -27,9 +27,11 @@ export const emptySelection: Selection = {
 };
 
 async function readSource({ path, file }: Candidate): Promise<SelectedFile> {
-  const text = new TextDecoder("utf-8", { fatal: true }).decode(
-    await file.arrayBuffer(),
-  );
+  // Keep a UTF-8 BOM in the snapshot so its byte digest and exported diff agree.
+  const text = new TextDecoder("utf-8", {
+    fatal: true,
+    ignoreBOM: true,
+  }).decode(await file.arrayBuffer());
   const source = sourceSchema.parse({ path, text });
   const hash = await crypto.subtle.digest(
     "SHA-256",

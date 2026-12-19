@@ -2,7 +2,8 @@ import { citationSchema, manifestSchema, reviewSchema } from "./repository.ts";
 import { runMetricsSchema } from "./metrics.ts";
 import { z } from "zod";
 
-const id = z.string().regex(/^n[a-z0-9-]{1,50}$/);
+export const nodeIdSchema = z.string().regex(/^n[a-z0-9-]{1,50}$/);
+const id = nodeIdSchema;
 export const flowSchema = z.object({
   task: z.string().trim().min(1).max(4000),
   steps: z

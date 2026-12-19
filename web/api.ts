@@ -1,4 +1,5 @@
 import type { Review } from "../shared/repository";
+import { verifiedPatchSchema, type PatchRequest } from "../shared/patch";
 import { z } from "zod";
 import {
   cursorSchema,
@@ -24,15 +25,27 @@ async function json<T>(res: Response, schema: z.ZodType<T>) {
 async function request(
   path: string,
   method = "GET",
-  body?: (Flow | { attempt: number }) & { review?: Review },
+  body?: ((Flow | { attempt: number }) & { review?: Review }) | PatchRequest,
+  signal?: AbortSignal,
 ) {
   const res = await fetch("/api/" + path, {
     method,
+    signal,
     headers: { "Content-Type": "application/json" },
     body: JSON.stringify(body),
   });
   if (!res.ok) throw Error((await json(res, errorSchema)).error);
   return res;
+}
+export async function requestPatch(
+  runId: string,
+  input: PatchRequest,
+  signal: AbortSignal,
+) {
+  return json(
+    await request("runs/" + runId + "/patch", "POST", input, signal),
+    verifiedPatchSchema,
+  );
 }
 export async function getDraft() {
   return json(await request("flow"), draftSchema);

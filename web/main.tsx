@@ -1,4 +1,5 @@
 import { RepositoryPicker, CitationView, emptySelection } from "./repository";
+import { PatchButton } from "./patch";
 import { useEffect, useState } from "react";
 import { createRoot } from "react-dom/client";
 import {
@@ -163,6 +164,7 @@ function Studio() {
   const [reconnecting, setReconnecting] = useState(false);
   const [cancelling, setCancelling] = useState(false);
   const [snapshot, setSnapshot] = useState(example);
+  const [savedRunId, setSavedRunId] = useState<string>();
   const [resumed, setResumed] = useState<number | null>(null);
   const [events, setEvents] = useState<RunEvent[]>([]);
   const [notice, say] = useState("");
@@ -180,6 +182,7 @@ function Studio() {
   const fit = () =>
     setTimeout(() => void fitView({ padding: 0.24, maxZoom: 1.1 }), 60);
   function load(f: Flow) {
+    setSavedRunId(undefined);
     setResumed(null);
     setSelection(emptySelection);
     setNodes(asNodes(f));
@@ -346,6 +349,7 @@ function Studio() {
     connect: (emit: (e: RunEvent) => void, hooks: StreamHooks) => Promise<void>,
   ) {
     setHistory(null);
+    setSavedRunId(undefined);
     setResumed(resume ? reused.length : null);
     setSnapshot(target);
     setBusy(true);
@@ -357,9 +361,11 @@ function Studio() {
       setEvents((prev) => [...prev, e]);
       if (e.type === "finish") say("执行已完成 · 正在保存运行记录");
     }
+    let observedId: string | undefined;
     try {
       await connect(emit, {
         onConnection(sub, retrying) {
+          observedId = sub.runId;
           setSubscription(sub);
           setReconnecting(retrying);
           rememberWatch(sub.runId);
@@ -369,6 +375,7 @@ function Studio() {
           rememberWatch();
         },
       });
+      setSavedRunId(observedId);
       say(resume ? "续跑完成 · 已更新原记录" : "运行完成 · 结果已存入历史");
     } finally {
       setBusy(false);
@@ -386,7 +393,13 @@ function Studio() {
       throw error;
     }
   }
-  function results(f: Flow, list: RunEvent[], running = false) {
+  function results(
+    f: Flow,
+    list: RunEvent[],
+    running = false,
+    runId = savedRunId,
+    runMode = mode,
+  ) {
     return f.steps.map((step) => {
       const status = nodeStatus(list, step.id, running);
       const e = list.findLast((item) => item.id === step.id);
@@ -398,7 +411,23 @@ function Studio() {
           </summary>
           {e?.text && <pre>{e.text}</pre>}
           {e?.citations?.map((citation, i) => (
-            <CitationView key={i} citation={citation} files={selection.files} />
+            <div className="finding" key={i}>
+              <CitationView citation={citation} files={selection.files} />
+              {runId && list.at(-1)?.type === "finish" && (
+                <PatchButton
+                  runId={runId}
+                  model={runMode === "model"}
+                  node={step}
+                  index={i}
+                  citation={citation}
+                  source={selection.files.find(
+                    (file) =>
+                      file.path === citation.path &&
+                      file.digest === citation.digest,
+                  )}
+                />
+              )}
+            </div>
           ))}
         </details>
       );
@@ -746,7 +775,7 @@ function Studio() {
                       ` · 估算 USD ${r.metrics.estimatedUsd.toFixed(6)}`}
                   </p>
                 )}
-                {results(r.flow, currentEvents(r.events))}
+                {results(r.flow, currentEvents(r.events), false, r.id, r.mode)}
               </details>
             ))}
             {(history.cursors.length > 0 || history.next) && (

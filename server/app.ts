@@ -1,4 +1,6 @@
 import { reviewSchema } from "../shared/repository.ts";
+import { patchRequestSchema } from "../shared/patch.ts";
+import { PatchError, proposePatch } from "./patch.ts";
 import { indexSources, type Repository } from "./repository.ts";
 import express, { type ErrorRequestHandler, type Response } from "express";
 import { openStore } from "./store.ts";
@@ -129,6 +131,53 @@ export function createApp(env: NodeJS.ProcessEnv = process.env) {
       return res.status(409).json({ error: "本次执行已结束，请查看运行历史" });
     active.controller.abort();
     res.status(202).json({ cancelling: true });
+  });
+  let suggesting = false;
+  app.post("/api/runs/:id/patch", async (req, res) => {
+    const id = cursorSchema.safeParse(req.params.id);
+    const input = patchRequestSchema.safeParse(req.body);
+    if (!id.success || !input.success)
+      return res
+        .status(400)
+        .json({ error: "请检查引用、文件和替换文本（最多 100 行、12 KiB）" });
+    const run = store.readRun(id.data);
+    if (!run) return res.status(404).json({ error: "没有已保存的运行记录" });
+    const outbound = input.data.kind === "suggest" && run.mode === "model";
+    if (outbound && suggesting)
+      return res.status(409).json({ error: "已有补丁建议在生成，请稍后再试" });
+    if (outbound) suggesting = true;
+    const controller = new AbortController();
+    res.once("close", () => controller.abort());
+    try {
+      const result = await proposePatch(
+        run,
+        input.data,
+        env,
+        controller.signal,
+      );
+      if (!res.destroyed) res.json(result);
+    } catch (error) {
+      if (res.destroyed) return;
+      if (error instanceof PatchError)
+        return res.status(error.status).json({ error: error.message });
+      if (error instanceof ExecutionFailure) {
+        console.error(
+          JSON.stringify({
+            level: "error",
+            event: "patch.model_failed",
+            runId: run.id,
+            nodeId: input.data.nodeId,
+            code: error.code,
+          }),
+        );
+        return res
+          .status(error.code === "timeout" ? 504 : 502)
+          .json({ error: error.message });
+      }
+      res.status(500).json({ error: "无法验证补丁，请检查原文件和替换内容" });
+    } finally {
+      if (outbound) suggesting = false;
+    }
   });
   app.post("/api/runs", async (req, res) => {
     if (active) return res.status(409).json({ error: "已有工作流在运行" });

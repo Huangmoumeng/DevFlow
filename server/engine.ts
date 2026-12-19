@@ -69,10 +69,36 @@ export function modelAgent(
   repository?: Repository,
 ): Agent {
   const files = repository && modelFiles(repository);
+  const complete = modelCompletion(env);
+  return async (step, task, upstream, signal, metrics) => {
+    const system =
+      "你是软件研发团队的" +
+      step.label +
+      "。请用中文作答。只输出方案或代码草案，不能声称已运行代码。" +
+      step.prompt +
+      (repository ? "\n" + reviewInstruction : "");
+    const text = await complete(
+      system,
+      { task, upstream, files },
+      step.id,
+      signal,
+      metrics,
+    );
+    return repository ? parseReview(repository, text, step.id, metrics) : text;
+  };
+}
+
+export function modelCompletion(env: NodeJS.ProcessEnv) {
   const timeout = Number(env.OPENAI_TIMEOUT_MS || 60000);
   if (!Number.isInteger(timeout) || timeout < 1 || timeout > 180000)
     throw new ExecutionFailure("invalid_timeout");
-  return async (step, task, upstream, signal, metrics) => {
+  return async (
+    system: string,
+    input: unknown,
+    nodeId: string,
+    signal: AbortSignal,
+    metrics?: ModelMetrics,
+  ) => {
     const configuredTemperature = env.OPENAI_TEMPERATURE?.trim();
     const model = new ChatOpenAI({
       apiKey: env.OPENAI_API_KEY,
@@ -127,15 +153,8 @@ export function modelAgent(
       const { generations } = await model.generate(
         [
           [
-            [
-              "system",
-              "你是软件研发团队的" +
-                step.label +
-                "。请用中文作答。只输出方案或代码草案，不能声称已运行代码。" +
-                step.prompt +
-                (repository ? "\n" + reviewInstruction : ""),
-            ],
-            ["human", JSON.stringify({ task, upstream, files })],
+            ["system", system],
+            ["human", JSON.stringify(input)],
           ],
         ],
         { signal: requestSignal },
@@ -145,14 +164,12 @@ export function modelAgent(
         reply?.generationInfo?.finish_reason === "length" ||
         reply?.generationInfo?.normalized_finish_reason === "length"
       )
-        throw new ExecutionFailure("truncated", step.id);
+        throw new ExecutionFailure("truncated", nodeId);
       if (typeof reply?.text !== "string" || !reply.text.trim())
-        throw new ExecutionFailure("empty_response", step.id);
-      return repository
-        ? parseReview(repository, reply.text, step.id, metrics)
-        : reply.text;
+        throw new ExecutionFailure("empty_response", nodeId);
+      return reply.text;
     } catch (error) {
-      throw classifyFailure(error, requestSignal, step.id);
+      throw classifyFailure(error, requestSignal, nodeId);
     }
   };
 }
