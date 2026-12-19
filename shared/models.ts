@@ -1,4 +1,5 @@
 import { z } from "zod";
+import { tokenLimitSchema } from "./tokens.ts";
 
 const name = z
   .string()
@@ -35,6 +36,7 @@ const baseUrl = z
 export const modelSettingsSchema = z
   .object({
     name,
+    maxOutputTokens: tokenLimitSchema.optional(),
     inputRate: rate,
     outputRate: rate,
   })
@@ -62,6 +64,7 @@ export const catalogSchema = z
   .object({
     models: z.array(profileSchema),
     defaultModel: z.string().optional(),
+    defaultMaxOutputTokens: tokenLimitSchema.optional(),
   })
   .strict();
 export type Profile = z.infer<typeof profileSchema>;

@@ -20,6 +20,7 @@ import {
   type Flow,
   type RunEvent,
   type Approval,
+  type OutputOverride,
 } from "../shared/flow";
 
 async function json<T>(res: Response, schema: z.ZodType<T>) {
@@ -35,7 +36,11 @@ async function request(
     | ((
         | Flow
         | { revision: number; seq: number }
-        | { attempt: number; revision?: number }
+        | {
+            attempt: number;
+            revision?: number;
+            outputOverride?: OutputOverride;
+          }
         | (Approval & { nodeId: string; attempt: number; revision: number })
       ) & { review?: Review })
     | PatchRequest
@@ -128,12 +133,14 @@ export async function resumeFlow(
   hooks?: StreamHooks,
   revision?: number,
   decision?: Approval & { nodeId: string },
+  outputOverride?: OutputOverride,
 ) {
   const res = await request(
     "runs/" + runId + (decision ? "/approval" : "/resume"),
     "POST",
     {
       ...decision,
+      outputOverride,
       revision,
       attempt,
       review,

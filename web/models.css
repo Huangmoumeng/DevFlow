@@ -72,6 +72,22 @@
 .model-field .apply-model {
   margin-top: 6px;
 }
+.output-limit p,
+.retry-limit p {
+  margin: 6px 0 10px;
+  color: #606c84;
+}
+.output-limit p[role="alert"],
+.retry-limit p[role="alert"] {
+  color: #b42339;
+}
+.retry-limit input {
+  max-width: 240px;
+  background: white;
+}
+.retry-limit .line {
+  margin-top: 10px;
+}
 .model-dialog {
   padding: 0;
   color: inherit;

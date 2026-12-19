@@ -71,7 +71,13 @@ export function prepareReplacement(flow: Flow, id: string, block: Flow) {
       x: old.position.x + s.position.x - roots[0].position.x,
       y: old.position.y,
     },
-    ...(matching === s ? { modelId: old.modelId, prompt: old.prompt } : {}),
+    ...(matching === s
+      ? {
+          modelId: old.modelId,
+          prompt: old.prompt,
+          maxOutputTokens: old.maxOutputTokens,
+        }
+      : {}),
     ...((roots.includes(s) || s === matching) &&
     incoming.length &&
     modelRole(s) &&

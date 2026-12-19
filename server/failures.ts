@@ -10,6 +10,7 @@ const messages = {
   checkpoint_failed: "节点进度保存失败，请检查数据库后从历史续跑",
   timeout: "请求或运行超时，请稍后重试",
   invalid_timeout: "OPENAI_TIMEOUT_MS 必须为 1–180000 的整数",
+  invalid_limit: "OPENAI_MAX_OUTPUT_TOKENS 必须为正整数或留空",
   unauthorized: "模型鉴权失败（401），请检查 API 密钥",
   rate_limited: "模型请求受限（429），请稍后重试或检查额度",
   invalid_citation: "审查结果缺少有效引用，或文件与行号不在所选范围内，请重试",

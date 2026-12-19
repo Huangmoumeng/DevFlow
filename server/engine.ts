@@ -17,6 +17,7 @@ import type { ModelMetrics } from "../shared/metrics.ts";
 import type { Step } from "../shared/flow.ts";
 import { sampleScript, toolCallSchema } from "../shared/tools.ts";
 import { toolDefinitions } from "./tools.ts";
+import { outputLimit, configuredLimit } from "../shared/tokens.ts";
 
 type Results = Record<string, string>;
 const providerUsage = z.object({
@@ -182,7 +183,7 @@ export function modelAgent(
     const text = await complete(
       system,
       { task, upstream, context, files: reviewing ? files : undefined },
-      step.id,
+      step,
       signal,
       metrics,
       planning,
@@ -198,11 +199,17 @@ export function modelCompletion(env: NodeJS.ProcessEnv) {
   return async (
     system: string,
     input: unknown,
-    nodeId: string,
+    step: Step,
     signal: AbortSignal,
     metrics?: ModelMetrics,
     planning = false,
   ) => {
+    const nodeId = step.id;
+    const configured = configuredLimit(env.OPENAI_MAX_OUTPUT_TOKENS);
+    if (!configured.success && step.maxOutputTokens === undefined)
+      throw new ExecutionFailure("invalid_limit", nodeId);
+    const maxTokens = outputLimit(step, configured.data);
+    if (metrics) metrics.maxOutputTokens = maxTokens;
     const configuredTemperature = env.OPENAI_TEMPERATURE?.trim();
     const model = new ChatOpenAI({
       apiKey: env.OPENAI_API_KEY,
@@ -246,7 +253,7 @@ export function modelCompletion(env: NodeJS.ProcessEnv) {
       },
       maxRetries: 1,
       timeout,
-      maxTokens: 1600,
+      maxTokens,
     });
     const requestSignal = AbortSignal.any([
       signal,

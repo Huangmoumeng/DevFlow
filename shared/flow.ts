@@ -1,6 +1,7 @@
 import { citationSchema, manifestSchema, reviewSchema } from "./repository.ts";
 import { runMetricsSchema } from "./metrics.ts";
 import { z } from "zod";
+import { tokenLimitSchema } from "./tokens.ts";
 import { toolCallSchema, toolReceiptSchema } from "./tools.ts";
 
 export const nodeIdSchema = z.string().regex(/^n[a-z0-9-]{1,50}$/);
@@ -53,6 +54,7 @@ export const flowSchema = z.object({
         format: z.literal("artifact").optional(),
         includeAncestors: z.boolean().optional(),
         modelId: z.uuid().optional(),
+        maxOutputTokens: tokenLimitSchema.optional(),
         label: z.string().trim().min(1).max(32),
         prompt: z.string().trim().min(1).max(3000),
         position: z.object({ x: z.number(), y: z.number() }),
@@ -187,8 +189,13 @@ export const validFlowSchema = flowSchema.refine((flow) => {
   }
 });
 export const draftSchema = z.object({ flow: validFlowSchema, mode });
+const outputOverrideSchema = z
+  .object({ nodeId: id, maxOutputTokens: tokenLimitSchema })
+  .strict();
+export type OutputOverride = z.infer<typeof outputOverrideSchema>;
 export const resumeSchema = z
   .object({
+    outputOverride: outputOverrideSchema.optional(),
     attempt: attemptSchema.optional(),
     revision: z.number().int().nonnegative().optional(),
     review: reviewSchema.optional(),
@@ -244,6 +251,9 @@ export const progressSchema = z
         attempt: attemptSchema,
         files: manifestSchema.optional(),
         index: checkpointIndex.optional(),
+        outputOverrides: z
+          .array(outputOverrideSchema.extend({ attempt: attemptSchema }))
+          .optional(),
         base: z
           .object({ runId: z.uuid(), seq: z.number().int().positive() })
           .optional(),
@@ -285,6 +295,23 @@ export function attemptStart(events: RunEvent[], attempt: number) {
 }
 export function canResume(run: Run) {
   return !!run.checkpoint && run.events.at(-1)?.type === "error";
+}
+export function failedModelStep(run: Run) {
+  const error = run.events.at(-1);
+  if (error?.type !== "error" || !error.nodeId) return;
+  return run.flow.steps.find(
+    (step) =>
+      step.id === error.nodeId && usesModel(step, run.defaultMode ?? run.mode),
+  );
+}
+export function resumedLimit(
+  run: Run,
+  nodeId: string,
+  attempt = run.checkpoint?.attempt ?? 1,
+) {
+  return run.checkpoint?.outputOverrides?.findLast(
+    (entry) => entry.nodeId === nodeId && entry.attempt <= attempt,
+  )?.maxOutputTokens;
 }
 export function pendingApproval(run: Run) {
   const last = run.events.at(-1);
@@ -428,6 +455,12 @@ export function validateGraph(flow: Flow) {
     list.push(source);
   }
   for (const step of flow.steps) {
+    if (
+      step.maxOutputTokens !== undefined &&
+      (!modelRole(step) ||
+        !tokenLimitSchema.safeParse(step.maxOutputTokens).success)
+    )
+      throw Error("只有模型节点可配置最大输出 Token，请填写正整数或留空");
     if (step.script !== undefined && step.role !== "toolPlan")
       throw Error("脚本仅可配置在工具请求节点");
     if (

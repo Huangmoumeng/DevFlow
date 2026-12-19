@@ -1,5 +1,10 @@
 import { createHash } from "node:crypto";
-import { committed, type CheckpointIndex, type Run } from "../shared/flow.ts";
+import {
+  committed,
+  resumedLimit,
+  type CheckpointIndex,
+  type Run,
+} from "../shared/flow.ts";
 
 function digest(value: unknown) {
   const json = JSON.stringify(value, (_k, v) =>
@@ -51,6 +56,7 @@ export function checkpointIndex(run: Run): CheckpointIndex {
               run.flow.steps.some((s) => s.id === e.target && s.maxRevisions),
           )
         : undefined;
+    const override = resumedLimit(run, nodeId, attempt);
     const inputHash = digest([
       snapshotHash,
       nodeId,
@@ -58,6 +64,7 @@ export function checkpointIndex(run: Run): CheckpointIndex {
       incoming.map((e) => [e.source, latest.get(e.source)]),
       latest.get(nodeId),
       feedback && latest.get(feedback.target),
+      ...(override === undefined ? [] : [override]),
     ]);
     const outputHash = digest(event);
     entries.push({
@@ -75,7 +82,12 @@ export function checkpointIndex(run: Run): CheckpointIndex {
     revision: run.events.length + cp.attempt - 1,
     snapshotHash,
     sourceHash,
-    logHash: digest([cp.attempt, run.events]),
+    // Omit the new field for existing v2 histories and keep previous versions stable.
+    logHash: digest([
+      cp.attempt,
+      run.events,
+      ...(cp.outputOverrides ? [cp.outputOverrides] : []),
+    ]),
     entries,
   };
 }

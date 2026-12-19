@@ -14,6 +14,7 @@ import {
   type Role,
 } from "../shared/templates";
 import { ModelPicker, ModelSettings, type ModelPickerProps } from "./models";
+import { NodeLimit, ResumeButton } from "./output-limit";
 import type { Catalog } from "../shared/models";
 import { useEffect, useState } from "react";
 import { createRoot } from "react-dom/client";
@@ -65,6 +66,7 @@ import {
   pendingApproval,
   declined,
   type Approval,
+  type OutputOverride,
   attemptStart,
   currentEvents,
   nodeStatus,
@@ -470,7 +472,12 @@ function Studio() {
       setPaging(false);
     }
   }
-  async function run(prior?: Run, decision?: Approval, forkAt?: number) {
+  async function run(
+    prior?: Run,
+    decision?: Approval,
+    forkAt?: number,
+    outputOverride?: OutputOverride,
+  ) {
     const target = prior?.flow ?? flow;
     validateGraph(target);
     if (prior && decision?.choice === "reject") {
@@ -561,6 +568,7 @@ function Studio() {
             decision
               ? { ...decision, nodeId: pendingApproval(prior)!.id }
               : undefined,
+            outputOverride,
           )
         : runFlow(target, emit, review, hooks),
     );
@@ -696,6 +704,15 @@ function Studio() {
               </small>
             )}
           </summary>
+          {metrics?.nodes
+            .filter((n) => n.nodeId === step.id && n.maxOutputTokens)
+            .map((n, i) => (
+              <small key={i}>
+                第 {i + 1} 次调用 · {n.outcome === "done" ? "完成" : "失败"} ·{" "}
+                {n.usage ? "实际输出 " + n.usage.output : "用量未报告"} / 上限{" "}
+                {n.maxOutputTokens} Token
+              </small>
+            ))}
           {e?.receipt && (
             <p className="tool-audit">
               {toolNames[e.receipt.name]} · {Math.round(e.receipt.durationMs)}{" "}
@@ -764,6 +781,7 @@ function Studio() {
           disabled={locked}
           onClick={() =>
             perform(async () => {
+              validateGraph(flow);
               await saveDraft(flow);
               say("工作流已保存");
             })
@@ -1063,6 +1081,7 @@ function Studio() {
                                     ? sampleScript
                                     : undefined,
                                 modelId: undefined,
+                                maxOutputTokens: undefined,
                               })
                             }
                           >
@@ -1155,6 +1174,14 @@ function Studio() {
                             </button>
                           )}
                         </div>
+                        <NodeLimit
+                          step={current}
+                          catalog={catalog}
+                          locked={locked}
+                          change={(maxOutputTokens) =>
+                            edit({ maxOutputTokens })
+                          }
+                        />
                         <label>
                           角色提示词
                           <textarea
@@ -1226,7 +1253,11 @@ function Studio() {
                 )}
                 {results(snapshot, events, busy)}
                 {!busy && events.at(-1)?.type === "error" && (
-                  <p>{events.at(-1)?.text}。可在「历史」中查看续跑选项。</p>
+                  <p>
+                    {events.at(-1)?.text}
+                    {events.at(-1)?.code !== "truncated" &&
+                      "。可在「历史」中查看续跑选项。"}
+                  </p>
                 )}
               </>
             ) : (
@@ -1356,13 +1387,15 @@ function Studio() {
                     {defaultModeChanged(r, mode) ? (
                       <p>请先恢复原运行模式。</p>
                     ) : (
-                      <button
-                        className="primary"
-                        disabled={locked || paging}
-                        onClick={() => perform(() => run(r))}
-                      >
-                        <Play /> 从检查点继续
-                      </button>
+                      <ResumeButton
+                        run={r}
+                        catalog={catalog}
+                        canvas={flow}
+                        locked={locked || paging}
+                        submit={(override) =>
+                          perform(() => run(r, undefined, undefined, override))
+                        }
+                      />
                     )}
                   </div>
                 )}

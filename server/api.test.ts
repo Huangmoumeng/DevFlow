@@ -692,6 +692,7 @@ function reply(
   res: ServerResponse,
   content = "local result",
   finishReason = "stop",
+  output?: number,
 ) {
   res.setHeader("Content-Type", "application/json");
   res.end(
@@ -700,6 +701,14 @@ function reply(
       object: "chat.completion",
       model: "local",
       created: 1,
+      usage:
+        output === undefined
+          ? undefined
+          : {
+              prompt_tokens: 100,
+              completion_tokens: output,
+              total_tokens: 100 + output,
+            },
       choices: [
         {
           index: 0,
@@ -710,6 +719,204 @@ function reply(
     }),
   );
 }
+
+test("output limits use role defaults, environment and per-node overrides on the same model", async (t) => {
+  const sent: number[] = [];
+  const handler: RequestListener = async (req, res) => {
+    let body = "";
+    for await (const chunk of req) body += chunk;
+    const data = JSON.parse(body);
+    sent.push(data.max_tokens ?? data.max_completion_tokens);
+    reply(
+      res,
+      data.messages[0].content.includes("联调验收")
+        ? JSON.stringify({ passed: true, feedback: "ok" })
+        : "ok",
+    );
+  };
+  const api = await setup(t, handler);
+  const job = structuredClone(feedbackFlow);
+  delete job.steps[0].format;
+  await savedEvents(await api.request("runs", "POST", job));
+  assert.deepEqual(sent, [4096, 8192, 8192, 2048, 4096]);
+  const custom = await setup(t, handler, undefined, {
+    OPENAI_MAX_OUTPUT_TOKENS: "5500",
+  });
+  assert.equal(
+    (await (await custom.request("models")).json()).defaultMaxOutputTokens,
+    5500,
+  );
+  job.steps[1].maxOutputTokens = 3200;
+  await savedEvents(await custom.request("runs", "POST", job));
+  assert.deepEqual(sent.slice(5).sort(), [3200, 5500, 5500, 5500, 5500]);
+  for (const limit of [-1, 0, 2.2, "42", null]) {
+    await assertApiError(
+      await custom.request("flow", "PUT", {
+        ...flow,
+        steps: [{ ...flow.steps[0], maxOutputTokens: limit }],
+      }),
+      400,
+    );
+  }
+  await assertApiError(
+    await custom.request("flow", "PUT", {
+      ...flow,
+      steps: [{ ...staticStep, maxOutputTokens: 2048 }],
+    }),
+    400,
+  );
+});
+
+test("a resumed output budget applies only to the failed node, survives restart and keeps earlier hashes", async (t) => {
+  const logs = captureFailures(t);
+  const limits: number[] = [];
+  const endpoint = await listen(async (req, res) => {
+    let body = "";
+    for await (const chunk of req) body += chunk;
+    const data = JSON.parse(body);
+    const limit = data.max_tokens ?? data.max_completion_tokens;
+    limits.push(limit);
+    if (limits.length === 2 || limits.length === 3)
+      return reply(res, "private fragment", "length", limit);
+    reply(res, "result", "stop", 42);
+  });
+  t.after(() => endpoint.stop());
+  const api = await setup(t);
+  const name = "test";
+  const created = await api.request("models", "POST", {
+    name,
+    model: "local",
+    apiKey: "fixture-only",
+    baseUrl: endpoint.url + "/v1",
+    maxOutputTokens: 3000,
+  });
+  const profile = catalogSchema.parse(await created.json()).models[0];
+  assert.equal(profile.maxOutputTokens, 3000);
+  const job = {
+    task: "test",
+    steps: example.steps.slice(0, 3).map((s, i) => ({
+      ...s,
+      modelId: profile.id,
+      ...(i === 1 ? { maxOutputTokens: 1600 } : {}),
+    })),
+    links: [
+      { source: "n1", target: "n2" },
+      { source: "n2", target: "n3" },
+    ],
+  };
+  const { events, terminal } = await readRun(
+    await api.request("runs", "POST", job),
+  );
+  assert.equal(terminal.type, "failed");
+  assert.match(events.at(-1)!.text!, /已输出 1600 Token.*上限 1600 Token/);
+  const [first] = await api.history();
+  const route = "runs/" + first.id + "/resume";
+  const params = { attempt: 1, revision: first.checkpoint!.index!.revision };
+  const limit = (maxOutputTokens: number, nodeId = "n2") => ({
+    outputOverride: { nodeId, maxOutputTokens },
+  });
+  await assertApiError(
+    await api.request(route, "POST", { ...params, ...limit(0) }),
+    400,
+  );
+  await assertApiError(
+    await api.request(route, "POST", { ...params, ...limit(6000, "n1") }),
+    409,
+  );
+  await assertApiError(
+    await api.request(route, "POST", { ...params, ...limit(6000, "n3") }),
+    409,
+  );
+  await assertApiError(
+    await api.request(route, "POST", { ...params, ...limit(6000), flow: job }),
+    400,
+  );
+  await assertApiError(await api.request(route, "POST", limit(6000)), 400);
+  const second = await readRun(
+    await api.request(route, "POST", { ...params, ...limit(6000) }),
+  );
+  assert.equal(second.terminal.type, "failed");
+  await assertApiError(
+    await api.request(route, "POST", { ...params, ...limit(8000) }),
+    409,
+  );
+  await api.restart();
+  const update = await api.request("models/" + profile.id, "PUT", {
+    name,
+    maxOutputTokens: 4600,
+  });
+  assert.equal(
+    catalogSchema.parse(await update.json()).models[0].maxOutputTokens,
+    4600,
+  );
+  const done = await savedEvents(
+    await api.request(route, "POST", { attempt: 2 }),
+  );
+  assert.ok(!done.some((e) => e.id === "n1"));
+  assert.deepEqual(limits, [3000, 1600, 6000, 6000, 4600]);
+  const [final] = await api.history();
+  assert.equal(final.id, first.id);
+  assert.deepEqual(final.flow, first.flow);
+  assert.deepEqual(
+    final.checkpoint?.index?.entries[0],
+    first.checkpoint?.index?.entries[0],
+  );
+  assert.deepEqual(
+    final.metrics?.nodes.map((n) => n.maxOutputTokens),
+    limits,
+  );
+  assert.deepEqual(
+    final.metrics?.nodes.map((n) => n.usage?.output),
+    [42, 1600, 6000, 42, 42],
+  );
+  assert.doesNotMatch(
+    JSON.stringify({ final, logs }),
+    /fixture-only|private fragment/,
+  );
+});
+
+test("ordinary resume reads the edited model limit; clearing the field restores role defaults", async (t) => {
+  captureFailures(t);
+  const limits: number[] = [];
+  const provider = await listen(async (req, res) => {
+    let raw = "";
+    for await (const chunk of req) raw += chunk;
+    const data = JSON.parse(raw);
+    limits.push(data.max_tokens ?? data.max_completion_tokens);
+    reply(res, "test", limits.length === 1 ? "length" : "stop");
+  });
+  t.after(() => provider.stop());
+  const api = await setup(t);
+  const name = "local";
+  const response = await api.request("models", "POST", {
+    name,
+    model: "local",
+    apiKey: "test-only",
+    baseUrl: provider.url + "/v1",
+    maxOutputTokens: 1500,
+  });
+  const profile = catalogSchema.parse(await response.json()).models[0];
+  const job = { ...flow, steps: [{ ...flow.steps[0], modelId: profile.id }] };
+  const { terminal } = await readRun(await api.request("runs", "POST", job));
+  assert.equal(terminal.type, "failed");
+  const path = "models/" + profile.id;
+  await assertApiError(
+    await api.request(path, "PUT", { name, maxOutputTokens: -1 }),
+    400,
+  );
+  assert.equal(
+    (await api.request(path, "PUT", { name, maxOutputTokens: 5000 })).status,
+    200,
+  );
+  await savedEvents(
+    await api.request("runs/" + terminal.runId + "/resume", "POST", {
+      attempt: 1,
+    }),
+  );
+  assert.equal((await api.request(path, "PUT", { name })).status, 200);
+  await savedEvents(await api.request("runs", "POST", job));
+  assert.deepEqual(limits, [1500, 5000, 4096]);
+});
 
 test("configured models persist separately, route parallel steps and isolate keys and costs", async (t) => {
   const api = await setup(t);
@@ -853,6 +1060,9 @@ test("model profiles reject unsafe addresses, invalid settings, duplicates and s
     { apiKey: " " },
     { model: "" },
     { inputRate: -1 },
+    { maxOutputTokens: 0 },
+    { maxOutputTokens: 123.5 },
+    { maxOutputTokens: "512" },
     { id: crypto.randomUUID() },
   ])
     await assertApiError(
@@ -1386,6 +1596,8 @@ for (const [code, message] of [
     assert.equal(terminal.type, "failed");
     assert.equal(terminal.stage, "execution");
     assert.match(terminal.text, message);
+    if (code === "truncated")
+      assert.match(terminal.text, /未报告输出用量.*4096 Token/);
     assert.deepEqual(events, [
       { type: "start", id: "n1" },
       { type: "error", code, nodeId: "n1", text: terminal.text },

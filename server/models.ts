@@ -16,6 +16,7 @@ import {
   type Profile,
 } from "../shared/models.ts";
 import type { Flow } from "../shared/flow.ts";
+import { configuredLimit } from "../shared/tokens.ts";
 
 export function modelStore(db: DatabaseSync, folder: string) {
   db.exec(
@@ -75,6 +76,7 @@ export function modelStore(db: DatabaseSync, folder: string) {
       OPENAI_API_KEY: apiKey,
       OPENAI_BASE_URL: p.baseUrl,
       OPENAI_MODEL: p.model,
+      OPENAI_MAX_OUTPUT_TOKENS: p.maxOutputTokens?.toString(),
       OPENAI_INPUT_USD_PER_MTOK: p.inputRate?.toString(),
       OPENAI_OUTPUT_USD_PER_MTOK: p.outputRate?.toString(),
       OPENAI_TIMEOUT_MS: env.OPENAI_TIMEOUT_MS,
@@ -98,6 +100,9 @@ export function modelsRouter(
   const router = Router();
   const catalog = () => ({
     models: models.all(),
+    defaultMaxOutputTokens: env.OPENAI_API_KEY?.trim()
+      ? configuredLimit(env.OPENAI_MAX_OUTPUT_TOKENS).data
+      : undefined,
     defaultModel: env.OPENAI_API_KEY?.trim()
       ? env.OPENAI_MODEL || "gpt-4.1-mini"
       : undefined,
@@ -113,7 +118,10 @@ export function modelsRouter(
     if (!input.success)
       return res
         .status(400)
-        .json({ error: "请检查模型名称、模型 ID、接口地址、密钥和单价" });
+        .json({
+          error:
+            "请检查模型名称、模型 ID、接口地址、密钥、最大输出 Token 和单价",
+        });
     const { apiKey, ...values } = input.data;
     if (models.all().some((p) => p.name === values.name))
       return res.status(409).json({ error: "该显示名称已使用" });
@@ -130,15 +138,20 @@ export function modelsRouter(
   router.put("/:id", (req, res) => {
     const input = updateModelSchema.safeParse(req.body);
     if (!input.success)
-      return res.status(400).json({ error: "请检查显示名称、密钥和单价" });
+      return res
+        .status(400)
+        .json({ error: "请检查显示名称、密钥、最大输出 Token 和单价" });
     const profiles = models.all();
     const current = profiles.find((p) => p.id === req.params.id);
     if (!current)
       return res.status(404).json({ error: "模型配置不存在，请刷新" });
     if (profiles.some((p) => p.id !== current.id && p.name === input.data.name))
       return res.status(409).json({ error: "该显示名称已使用" });
-    const { apiKey, name, inputRate, outputRate } = input.data;
-    models.put({ ...current, name, inputRate, outputRate }, apiKey);
+    const { apiKey, name, inputRate, outputRate, maxOutputTokens } = input.data;
+    models.put(
+      { ...current, name, inputRate, outputRate, maxOutputTokens },
+      apiKey,
+    );
     res.json(catalog());
   });
   router.delete("/:id", (req, res) => {
@@ -146,11 +159,9 @@ export function modelsRouter(
     if (!id.success || !models.all().some((p) => p.id === id.data))
       return res.status(404).json({ error: "模型配置不存在，请刷新" });
     if (draft().steps.some((s) => s.modelId === id.data))
-      return res
-        .status(409)
-        .json({
-          error: "已保存的工作流仍在使用此模型，请先更换节点模型并保存工作流",
-        });
+      return res.status(409).json({
+        error: "已保存的工作流仍在使用此模型，请先更换节点模型并保存工作流",
+      });
     models.delete(id.data);
     res.json(catalog());
   });

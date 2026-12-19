@@ -15,6 +15,7 @@ for (const pass of [true, false]) {
     async () => {
       const original = template("全栈功能开发");
       original.steps[2].modelId = crypto.randomUUID();
+      original.steps[2].maxOutputTokens = 5100;
       original.steps[2].prompt = "build my view";
       const snapshot = structuredClone(original);
       const { flow, active } = replaceStep(original, "n3", front);
@@ -25,6 +26,7 @@ for (const pass of [true, false]) {
       assert.equal(flow.context, original.context);
       const web = flow.steps.find((s) => s.id === active)!;
       assert.equal(web.modelId, original.steps[2].modelId);
+      assert.equal(web.maxOutputTokens, 5100);
       assert.equal(web.prompt, "build my view");
       const backend = flow.steps.find((s) => s.id === "n4")!;
       assert.deepEqual(backend, {

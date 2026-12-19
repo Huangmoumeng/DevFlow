@@ -32,6 +32,8 @@ import {
   approvalSchema,
   pendingApproval,
   canResume,
+  failedModelStep,
+  resumedLimit,
   cancelSchema,
   cursorSchema,
   validateGraph,
@@ -347,6 +349,16 @@ export function createApp(env: NodeJS.ProcessEnv = process.env) {
         return res.status(409).json({
           error: "检查点版本与运行快照不一致，已阻止复用，请重新运行",
         });
+      const override =
+        "outputOverride" in input.data ? input.data.outputOverride : undefined;
+      if (override) {
+        if (!attempt || (run.checkpoint.index && revision === undefined))
+          return res
+            .status(400)
+            .json({ error: "调整上限时请提供当前执行次数和检查点版本" });
+        if (failedModelStep(run)?.id !== override.nodeId)
+          return res.status(409).json({ error: "只能调整本次失败的模型节点" });
+      }
       if (decision) {
         const { nodeId, choice, comment } = decision;
         const source = run.flow.links.find((l) => l.target === nodeId)?.source;
@@ -399,6 +411,11 @@ export function createApp(env: NodeJS.ProcessEnv = process.env) {
       )
         return res.status(403).json({ error: "请重新确认向模型发送审查文件" });
       run.checkpoint.attempt++;
+      if (override)
+        (run.checkpoint.outputOverrides ??= []).push({
+          ...override,
+          attempt: run.checkpoint.attempt,
+        });
       return streamRun(res, run, repository);
     },
   );
@@ -468,7 +485,11 @@ export function createApp(env: NodeJS.ProcessEnv = process.env) {
             agent = modelAgent(config, repository, staticId);
             agents.set(key, agent);
           }
-          return agent(step, ...args);
+          const override = resumedLimit(run, step.id);
+          return agent(
+            override ? { ...step, maxOutputTokens: override } : step,
+            ...args,
+          );
         },
         emit,
         controller.signal,
@@ -495,6 +516,18 @@ export function createApp(env: NodeJS.ProcessEnv = process.env) {
       const nodeId =
         failure.nodeId ?? (pending.length === 1 ? pending[0].id : undefined);
       executionError = failure.message;
+      if (failure.code === "truncated") {
+        const metric = metrics.findLast(
+          (n) => n.nodeId === nodeId && n.outcome === "error",
+        );
+        const label = run.flow.steps.find((s) => s.id === nodeId)?.label;
+        if (metric?.maxOutputTokens) {
+          const usage = metric.usage
+            ? `已输出 ${metric.usage.output} Token`
+            : "服务商未报告输出用量";
+          executionError = `「${label}」触发输出长度上限，${usage}，本次请求上限 ${metric.maxOutputTokens} Token。可在历史中调整上限后续跑。`;
+        }
+      }
       controller.abort();
       console.error(
         JSON.stringify({

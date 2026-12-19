@@ -135,17 +135,20 @@ export function ModelSettings({
     const form = e.currentTarget;
     const data = new FormData(form);
     const field = (key: string) => String(data.get(key) ?? "").trim();
-    const rate = (key: string) => (field(key) ? Number(field(key)) : undefined);
+    const numberField = (key: string) =>
+      field(key) ? Number(field(key)) : undefined;
     const values = {
       name: field("name"),
-      inputRate: rate("inputRate"),
-      outputRate: rate("outputRate"),
+      inputRate: numberField("inputRate"),
+      outputRate: numberField("outputRate"),
+      maxOutputTokens: numberField("maxOutputTokens"),
       apiKey: field("apiKey") || undefined,
     };
     void perform(async () => {
       if (current) {
         const input = updateModelSchema.safeParse(values);
-        if (!input.success) throw Error("请检查名称、密钥和单价");
+        if (!input.success)
+          throw Error("请检查名称、密钥、最大输出 Token 和单价");
         const next = await updateModel(current.id, input.data);
         form.querySelector<HTMLInputElement>("[name=apiKey]")!.value = "";
         onChange(next);
@@ -160,7 +163,7 @@ export function ModelSettings({
           throw Error(
             input.error.issues[0].path[0] === "baseUrl"
               ? "请使用 HTTPS 或本机 HTTP 地址，不含账号、密码、查询参数或片段"
-              : "请检查名称、模型 ID、密钥和单价，模型 ID 和密钥不能包含空格",
+              : "请检查名称、模型 ID、密钥、最大输出 Token 和单价，模型 ID 和密钥不能包含空格",
           );
         const next = await createModel(input.data);
         const added = next.models.find((p) => p.name === input.data.name)!;
@@ -236,6 +239,12 @@ export function ModelSettings({
           <p>
             默认配置 · {catalog.defaultModel ?? "本地演示"}
             <br />
+            {catalog.defaultMaxOutputTokens && (
+              <>
+                最大输出 {catalog.defaultMaxOutputTokens} Token
+                <br />
+              </>
+            )}
             可在项目 .env 中修改。
           </p>
         </nav>
@@ -296,6 +305,20 @@ export function ModelSettings({
             </label>
             <p>
               密钥由本地服务端加密保存，不写入工作流。请使用可信的接口地址。
+            </p>
+            <label>
+              模型最大输出 Token
+              <input
+                name="maxOutputTokens"
+                type="number"
+                min={1}
+                step={1}
+                placeholder="留空按角色分配"
+                defaultValue={current?.maxOutputTokens}
+              />
+            </label>
+            <p>
+              每次调用的输出上限，可在节点中单独覆盖。请按服务商支持的范围设置。
             </p>
             <details
               className="rates"

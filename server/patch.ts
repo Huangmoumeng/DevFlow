@@ -168,7 +168,7 @@ export async function proposePatch(
       review: event.text,
       lines: linesOf(source.text).map((line, i) => [i + 1, line]),
     },
-    input.nodeId,
+    step,
     signal,
   );
   let raw: unknown;

@@ -6,6 +6,7 @@ import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import assert from "node:assert/strict";
 import { once } from "node:events";
+import { createServer } from "node:http";
 import { execFileSync } from "node:child_process";
 
 const dir = await mkdtemp(join(tmpdir(), "devflow-smoke-"));
@@ -56,12 +57,17 @@ try {
   await settings.getByLabel("模型 ID").fill("local-review");
   await settings.getByLabel(/接口地址/).fill("http://127.0.0.1:12345/v1");
   await settings.getByLabel("API Key").fill("only-for-smoke");
+  await settings.getByLabel("模型最大输出 Token").fill("5200");
   await settings.getByText("费用估算 · 可选").click();
   await settings.getByLabel("输入单价").fill("2");
   await settings.getByLabel("输出单价").fill("5");
   await settings.getByRole("button", { name: "保存模型" }).click();
   await settings.getByText("已添加，可在节点下方选择").waitFor();
   assert.equal(await settings.getByLabel("API Key").inputValue(), "");
+  assert.equal(
+    await settings.getByLabel("模型最大输出 Token").inputValue(),
+    "5200",
+  );
   if (process.env.MODEL_SCREENSHOT)
     await page.screenshot({ path: process.env.MODEL_SCREENSHOT });
   await settings.getByLabel("关闭模型设置").click();
@@ -81,6 +87,9 @@ try {
   const profileId = await inline.inputValue();
   assert.ok(profileId);
   assert.equal(await page.getByLabel("节点模型").inputValue(), profileId);
+  const nodeLimit = page.getByLabel("节点最大输出 Token");
+  assert.equal(await nodeLimit.getAttribute("placeholder"), "5200");
+  await nodeLimit.fill("6100");
   await page.getByText("混合模式").waitFor();
   await page.getByLabel("节点模型").selectOption("");
   assert.equal(await inline.inputValue(), "");
@@ -92,6 +101,14 @@ try {
   await page.getByText("混合模式").waitFor();
   assert.equal(await inline.inputValue(), profileId);
   assert.equal(await page.getByLabel("需求分析的模型").inputValue(), "");
+  await reviewCard.locator("strong").click();
+  assert.equal(await nodeLimit.inputValue(), "6100");
+  await nodeLimit.fill("");
+  await page
+    .locator(".card strong")
+    .filter({ hasText: "需求分析" })
+    .first()
+    .click();
   await page.getByText("应用到全部角色节点").click();
   assert.equal(await inline.inputValue(), "");
   await page.getByText("保存", { exact: true }).click();
@@ -660,6 +677,77 @@ try {
   await page.getByText("续跑完成 · 已更新原记录").waitFor();
   await page.locator("aside .tool-audit").waitFor();
   await page.locator("aside pre").filter({ hasText: '"sum":42' }).waitFor();
+  // Exercise the real browser -> API -> local provider path. No real credentials.
+  const limits = [];
+  const provider = createServer(async (req, res) => {
+    let data = "";
+    for await (const chunk of req) data += chunk;
+    const request = JSON.parse(data);
+    limits.push(request.max_tokens ?? request.max_completion_tokens);
+    const failed = limits.length === 1;
+    res.setHeader("Content-Type", "application/json");
+    res.end(
+      JSON.stringify({
+        id: "local",
+        object: "chat.completion",
+        model: "local",
+        created: 1,
+        choices: [
+          {
+            index: 0,
+            message: {
+              role: "assistant",
+              content: failed ? "partial" : "complete",
+            },
+            finish_reason: failed ? "length" : "stop",
+          },
+        ],
+        usage: {
+          prompt_tokens: 120,
+          completion_tokens: failed ? 1600 : 2200,
+          total_tokens: failed ? 1720 : 2320,
+        },
+      }),
+    );
+  });
+  provider.listen(0, "127.0.0.1");
+  await once(provider, "listening");
+  try {
+    page.once("dialog", (d) => d.accept());
+    await page.getByLabel("恢复示例").click();
+    await page.getByLabel("前端开发的模型").selectOption("add");
+    await settings.getByLabel("显示名称").fill("输出测试");
+    await settings.getByLabel("模型 ID").fill("local");
+    await settings
+      .getByLabel(/接口地址/)
+      .fill("http://127.0.0.1:" + provider.address().port + "/v1");
+    await settings.getByLabel("API Key").fill("fixture-only");
+    await settings.getByLabel("模型最大输出 Token").fill("4800");
+    await settings
+      .getByRole("button", { name: "保存并用于「前端开发」" })
+      .click();
+    await settings.waitFor({ state: "hidden" });
+    await nodeLimit.fill("1600");
+    await page.getByText("运行工作流", { exact: true }).click();
+    await page
+      .locator("aside")
+      .getByText(/已输出 1600 Token/)
+      .waitFor();
+    await page.getByText("历史", { exact: true }).click();
+    await page.locator("article > details > summary").first().click();
+    const retry = page.locator("article details[open] .retry-limit").first();
+    const output = retry.getByLabel("续跑最大输出 Token");
+    assert.equal(await output.getAttribute("placeholder"), "1600");
+    await output.fill("8192");
+    await retry.getByRole("button", { name: "从检查点继续" }).click();
+    await page.getByText("续跑完成 · 已更新原记录").waitFor();
+    assert.deepEqual(limits, [1600, 8192]);
+    await page.getByText("配置", { exact: true }).click();
+    assert.equal(await nodeLimit.inputValue(), "1600");
+  } finally {
+    provider.close();
+    provider.closeAllConnections();
+  }
   // A model review must ask before sending any source, including repeat runs.
   await page.route("**/api/flow", async (route) => {
     const response = await route.fetch();
@@ -694,7 +782,7 @@ try {
   assert.equal(requests, 1);
   assert.deepEqual(errors, []);
   console.log(
-    "PASS · large graph, layout and focus, template replacement, delete/undo, approved sandbox execution, approval, pause, version fork, rejection, branching, revisions, shared context, node library, workflow templates, model settings, per-node selection, connections, edit, persistence, execution, pagination, failed save, interrupted nodes, SSE reattach, cancel, manual resume, read-only review, static analysis, source verification, model consent, patch approval and Git validation",
+    "PASS · token limits and adjusted resume, large graph, layout and focus, template replacement, delete/undo, approved sandbox execution, approval, pause, version fork, rejection, branching, revisions, shared context, node library, workflow templates, model settings, per-node selection, connections, edit, persistence, execution, pagination, failed save, interrupted nodes, SSE reattach, cancel, manual resume, read-only review, static analysis, source verification, model consent, patch approval and Git validation",
   );
 } finally {
   await browser?.close();
