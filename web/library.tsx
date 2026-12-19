@@ -10,6 +10,7 @@ import {
   ClipboardCheck,
   GripVertical,
   LayoutTemplate,
+  Network,
   ListChecks,
   PanelTop,
   Plus,
@@ -122,12 +123,14 @@ export function Library({
   add,
   insert,
   replace,
+  arrange,
 }: {
   flow: Flow;
   locked: boolean;
   add: (role: Role) => void;
   insert: (block: Flow) => void;
   replace: (block: Flow) => void;
+  arrange: () => void;
 }) {
   const root = useRef<HTMLDivElement>(null);
   const [panel, setPanel] = useState<"nodes" | "flows">();
@@ -181,6 +184,18 @@ export function Library({
           流程模板
           <ChevronDown />
         </button>
+        <button
+          disabled={locked}
+          aria-label="自动布局"
+          title="按依赖关系重新排列整个画布并居中"
+          onClick={() => {
+            setPanel(undefined);
+            arrange();
+          }}
+        >
+          <Network />
+          <span className="layout-label">自动布局</span>
+        </button>
         {!hasStatic && (
           <button
             className="quick-static"
@@ -222,11 +237,7 @@ export function Library({
                 const Icon = icons[role],
                   preset = nodePresets[role];
                 const reason =
-                  role === "static" && hasStatic
-                    ? "画布已有静态检查节点"
-                    : flow.steps.length >= 12
-                      ? "最多 12 个节点"
-                      : "";
+                  role === "static" && hasStatic ? "画布已有静态检查节点" : "";
                 return (
                   <button
                     key={role}

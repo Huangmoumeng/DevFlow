@@ -221,6 +221,49 @@ try {
   assert.equal(await page.locator(".card").count(), 9);
   await page.getByText("撤销", { exact: true }).click();
   assert.equal(await page.locator(".card").count(), 10);
+  await rightClick("后端开发");
+  await menu.getByLabel("替换为后端接口设计").click();
+  assert.equal(await page.locator(".card").count(), 15);
+  await page.getByText("保存", { exact: true }).click();
+  await page.getByText("工作流已保存").waitFor();
+  await page.reload();
+  await page.getByLabel("接口验收的模型").waitFor();
+  await page.locator(".react-flow__minimap").waitFor();
+  await page.waitForTimeout(350);
+  const cardPositions = () =>
+    page
+      .locator(".react-flow__node")
+      .evaluateAll((nodes) => nodes.map((n) => n.style.transform));
+  const arranged = await cardPositions();
+  assert.equal(new Set(arranged).size, 15);
+  assert.equal(await page.locator(".card.gate").count(), 2);
+  if (process.env.LAYOUT_SCREENSHOT)
+    await page.screenshot({ path: process.env.LAYOUT_SCREENSHOT });
+  const backend = page.locator(".card strong").filter({ hasText: "后端开发" });
+  const boxBefore = await backend.boundingBox();
+  assert.ok(boxBefore);
+  await page.mouse.move(boxBefore.x + 8, boxBefore.y + 4);
+  await page.mouse.down();
+  await page.mouse.move(boxBefore.x + 68, boxBefore.y + 14, { steps: 10 });
+  await page.mouse.up();
+  const moved = await cardPositions();
+  assert.notDeepEqual(moved, arranged);
+  const arrange = page.getByRole("button", { name: "自动布局", exact: true });
+  await arrange.click();
+  assert.deepEqual(await cardPositions(), arranged);
+  await page.getByText("撤销", { exact: true }).click();
+  assert.deepEqual(await cardPositions(), moved);
+  await arrange.click();
+  await page.waitForTimeout(350);
+  await backend.dblclick();
+  await page.waitForTimeout(350);
+  assert.ok((await backend.boundingBox()).width > boxBefore.width);
+  await page.getByText("添加节点", { exact: true }).click();
+  await shelf.getByRole("button", { name: "添加自定义任务" }).click();
+  assert.equal(await page.locator(".card").count(), 16);
+  await openTemplates();
+  await shelf.getByLabel("插入前端页面开发").click();
+  assert.equal(await page.locator(".card").count(), 21);
   page.once("dialog", (d) => d.accept());
   await page.getByLabel("恢复示例").click();
   assert.equal(await page.locator(".card").count(), 4);
@@ -651,7 +694,7 @@ try {
   assert.equal(requests, 1);
   assert.deepEqual(errors, []);
   console.log(
-    "PASS · template replacement, delete/undo, approved sandbox execution, approval, pause, version fork, rejection, branching, revisions, shared context, node library, workflow templates, model settings, per-node selection, connections, edit, persistence, execution, pagination, failed save, interrupted nodes, SSE reattach, cancel, manual resume, read-only review, static analysis, source verification, model consent, patch approval and Git validation",
+    "PASS · large graph, layout and focus, template replacement, delete/undo, approved sandbox execution, approval, pause, version fork, rejection, branching, revisions, shared context, node library, workflow templates, model settings, per-node selection, connections, edit, persistence, execution, pagination, failed save, interrupted nodes, SSE reattach, cancel, manual resume, read-only review, static analysis, source verification, model consent, patch approval and Git validation",
   );
 } finally {
   await browser?.close();

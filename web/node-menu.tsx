@@ -1,7 +1,7 @@
 import { useEffect, useRef } from "react";
 import { Trash2, Workflow, X } from "lucide-react";
 import { templates } from "../shared/templates";
-import { replaceStep } from "../shared/replace";
+import { prepareReplacement } from "../shared/replace";
 import type { Flow, Step } from "../shared/flow";
 import "./node-menu.css";
 
@@ -55,12 +55,12 @@ export function NodeMenu({
           <X />
         </button>
       </div>
-      <p>用模板替换 · 自动接回上下游</p>
+      <p>用模板替换 · 接回上下游并自动布局</p>
       {templates.map(({ flow: block, name }) => {
-        let next: ReturnType<typeof replaceStep> | undefined;
+        let next: ReturnType<typeof prepareReplacement> | undefined;
         let reason = "";
         try {
-          next = replaceStep(flow, node.id, block);
+          next = prepareReplacement(flow, node.id, block);
         } catch (e) {
           reason = (e as Error).message;
         }
@@ -71,7 +71,10 @@ export function NodeMenu({
             title={reason || "保留当前需求和同角色的模型与提示词"}
             aria-label={"替换为" + name}
             onClick={() => {
-              if (next) apply(next.flow, next.active, name);
+              if (next) {
+                const { flow, active } = next();
+                apply(flow, active, name);
+              }
             }}
           >
             <Workflow />

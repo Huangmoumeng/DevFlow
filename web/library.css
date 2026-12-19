@@ -119,12 +119,23 @@
     max-height: min(60dvh, 540px);
   }
 }
-@media (max-width: 460px), (min-width: 821px) and (max-width: 840px) {
+@media (max-width: 580px), (min-width: 821px) and (max-width: 918px) {
+  .library .layout-label {
+    display: none;
+  }
   .tools .quick-static {
     display: none;
   }
   .library .tools button {
     padding: 8px;
     gap: 4px;
+  }
+}
+@media (max-width: 380px) {
+  .library .tools {
+    gap: 4px;
+  }
+  .library .tools button {
+    padding: 7px 5px;
   }
 }

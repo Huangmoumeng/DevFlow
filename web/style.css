@@ -151,6 +151,31 @@ small {
     0 0 0 3px #6757fc1f,
     0 6px 15px #2028590d;
 }
+.overview .card strong {
+  font-size: 20px;
+  line-height: 1.18;
+}
+.overview .card small {
+  max-width: 140px;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  margin-top: 2px;
+  font-size: 14px;
+}
+.overview .card .model-select.compact,
+.overview .gate-ports {
+  font-size: 15px;
+}
+.overview .card.gate small {
+  font-size: 13px;
+}
+.overview .card .model-select.compact select {
+  padding-block: 4px;
+}
+.overview .react-flow__edge-path {
+  stroke-width: 2.8;
+}
 .card.done {
   border-color: #50b994;
 }
@@ -209,6 +234,17 @@ small {
 .react-flow__controls button {
   padding: 4px;
   border-radius: 0;
+}
+.react-flow__minimap {
+  border-radius: 10px;
+  overflow: hidden;
+  border: 1px solid var(--border);
+  box-shadow: 0 3px 12px #1724470c;
+}
+@media (max-width: 590px), (min-width: 821px) and (max-width: 910px) {
+  .react-flow__minimap {
+    display: none;
+  }
 }
 .react-flow__handle {
   width: 11px;

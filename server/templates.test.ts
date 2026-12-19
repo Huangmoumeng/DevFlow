@@ -117,5 +117,7 @@ test("inserted blocks retain wiring, do not overwrite the canvas and respect gra
   }
   const full = insertTemplate(insertTemplate(flow, example), example);
   validFlowSchema.parse(full);
-  assert.throws(() => insertTemplate(full, example), /12/);
+  const large = insertTemplate(full, example);
+  validFlowSchema.parse(large);
+  assert.equal(large.steps.length, 16);
 });

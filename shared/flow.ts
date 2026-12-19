@@ -9,7 +9,7 @@ export const decisionSchema = z
   .object({
     passed: z.boolean(),
     feedback: z.string().trim().min(1).max(2000),
-    targets: z.array(id).max(12).optional(),
+    targets: z.array(id).optional(),
   })
   .strict()
   .refine((d) => !d.passed || !d.targets?.length);
@@ -58,13 +58,10 @@ export const flowSchema = z.object({
         position: z.object({ x: z.number(), y: z.number() }),
       }),
     )
-    .min(1)
-    .max(12),
-  links: z
-    .array(
-      z.object({ source: id, target: id, branch: branchSchema.optional() }),
-    )
-    .max(66),
+    .min(1),
+  links: z.array(
+    z.object({ source: id, target: id, branch: branchSchema.optional() }),
+  ),
 });
 export type Flow = z.infer<typeof flowSchema>;
 export type Step = Flow["steps"][number];
@@ -380,6 +377,37 @@ export const example: Flow = {
   ].map(([source, target]) => ({ source, target })),
 };
 
+// Longest-path ranks, also usable by the editor on partially wired drafts.
+export function graphLayers(flow: Flow) {
+  const children = new Map(flow.steps.map((s) => [s.id, [] as string[]]));
+  const pending = new Map(flow.steps.map((s) => [s.id, 0]));
+  for (const { source, target } of flow.links) {
+    if (!children.has(source) || !pending.has(target))
+      throw Error("连线指向不存在的节点");
+    children.get(source)!.push(target);
+    pending.set(target, pending.get(target)! + 1);
+  }
+  const layers: string[][] = [];
+  let ready = flow.steps
+    .filter((s) => pending.get(s.id) === 0)
+    .map((s) => s.id);
+  let visited = 0;
+  while (ready.length) {
+    layers.push(ready);
+    visited += ready.length;
+    const next: string[] = [];
+    for (const id of ready)
+      for (const child of children.get(id)!) {
+        const count = pending.get(child)! - 1;
+        pending.set(child, count);
+        if (!count) next.push(child);
+      }
+    ready = next;
+  }
+  if (visited !== flow.steps.length) throw Error("检测到循环连线，请移除回路");
+  return layers;
+}
+
 export function validateGraph(flow: Flow) {
   const checks = flow.steps.filter((step) => step.role === "static");
   if (checks.some((step) => step.modelId)) throw Error("静态检查不使用模型");
@@ -459,14 +487,7 @@ export function validateGraph(flow: Flow) {
       }
     }
   }
-  const seen = new Set<string>();
-  while (seen.size < ids.size) {
-    const ready = flow.steps.filter(
-      (s) => !seen.has(s.id) && parents.get(s.id)!.every((p) => seen.has(p)),
-    );
-    if (!ready.length) throw Error("检测到循环连线，请移除回路");
-    ready.forEach((s) => seen.add(s.id));
-  }
+  graphLayers(flow);
   return parents;
 }
 

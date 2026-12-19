@@ -1,3 +1,4 @@
+import { layoutFlow } from "./layout.ts";
 import { type Flow, type Step, modelRole, validateGraph } from "./flow.ts";
 
 export function deleteStep(flow: Flow, id: string): Flow {
@@ -11,11 +12,9 @@ export function deleteStep(flow: Flow, id: string): Flow {
 
 // Keep external branches on entry. A multi-exit template joins at the old
 // consumers, which see only the paths actually taken by the runtime.
-export function replaceStep(flow: Flow, id: string, block: Flow) {
+export function prepareReplacement(flow: Flow, id: string, block: Flow) {
   const old = flow.steps.find((s) => s.id === id);
   if (!old) throw Error("未找到所选节点");
-  if (flow.steps.length - 1 + block.steps.length > 12)
-    throw Error("替换后超过 12 个节点");
   const incoming = flow.links.filter((e) => e.target === id);
   const outgoing = flow.links.filter((e) => e.source === id);
   const roots = block.steps.filter(
@@ -57,55 +56,21 @@ export function replaceStep(flow: Flow, id: string, block: Flow) {
       source: ids.get(e.source)!,
       target: ids.get(e.target)!,
     });
-  const downstream = new Set(outgoing.map((e) => e.target));
-  for (const node of downstream)
-    for (const e of flow.links) if (e.source === node) downstream.add(e.target);
-  const top = Math.min(...block.steps.map((s) => s.position.y));
-  const height = Math.max(...block.steps.map((s) => s.position.y)) - top;
   const rest = flow.steps
     .filter((s) => s.id !== id)
-    .map((s) => {
-      if (!downstream.has(s.id)) return s;
-      const direct = outgoing.some((e) => e.target === s.id);
-      return {
-        ...s,
-        position: { ...s.position, y: s.position.y + height },
-        ...(direct && (s.role === "condition" || s.role === "review")
-          ? { includeAncestors: true }
-          : {}),
-      };
-    });
-  // Leave a clear route for the parallel branch to the downstream join.
-  const sibling = rest.find(
-    (s) => Math.abs(s.position.y - old.position.y) < 130,
-  );
-  const spread = Math.max(
-    ...block.steps.map((s) => Math.abs(s.position.x - roots[0].position.x)),
-  );
-  const shift =
-    sibling && spread
-      ? Math.sign(old.position.x - sibling.position.x) * (spread + 90)
-      : 0;
-  const dx = old.position.x - roots[0].position.x + shift;
-  const dy = old.position.y - top;
-  const overlaps = (offset: number) =>
-    block.steps.some((s) =>
-      rest.some(
-        (other) =>
-          Math.abs(other.position.y - s.position.y - dy) < 155 &&
-          Math.abs(other.position.x - s.position.x - offset) < 280,
-      ),
+    .map((s) =>
+      outgoing.some((e) => e.target === s.id) &&
+      (s.role === "condition" || s.role === "review")
+        ? { ...s, includeAncestors: true }
+        : s,
     );
-  let x = dx;
-  for (let col = 1; overlaps(x); col++) {
-    if (col > 2 * rest.length * block.steps.length + 4)
-      throw Error("画布过于拥挤，请移动节点后再试");
-    x = dx + (col % 2 === 1 ? -1 : 1) * Math.ceil(col / 2) * 320;
-  }
   const inserted = block.steps.map((s) => ({
     ...s,
     id: mapped(s),
-    position: { x: s.position.x + x, y: s.position.y + dy },
+    position: {
+      x: old.position.x + s.position.x - roots[0].position.x,
+      y: old.position.y,
+    },
     ...(matching === s ? { modelId: old.modelId, prompt: old.prompt } : {}),
     ...((roots.includes(s) || s === matching) &&
     incoming.length &&
@@ -116,5 +81,12 @@ export function replaceStep(flow: Flow, id: string, block: Flow) {
   }));
   const result = { ...flow, steps: [...rest, ...inserted], links };
   validateGraph(result);
-  return { flow: result, active: mapped(matching ?? roots[0]) };
+  return () => ({
+    flow: layoutFlow(result),
+    active: mapped(matching ?? roots[0]),
+  });
+}
+
+export function replaceStep(flow: Flow, id: string, block: Flow) {
+  return prepareReplacement(flow, id, block)();
 }

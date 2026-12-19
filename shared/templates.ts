@@ -246,8 +246,6 @@ export const templates = [
 ];
 
 export function insertionIssue(flow: Flow, block: Flow) {
-  if (flow.steps.length + block.steps.length > 12)
-    return "插入后会超过 12 个节点";
   if (
     flow.steps.some((s) => s.role === "static") &&
     block.steps.some((s) => s.role === "static")

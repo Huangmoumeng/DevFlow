@@ -277,7 +277,12 @@ export async function execute(
   }
   await builder
     .compile()
-    .invoke({ results: {} }, { signal, maxConcurrency: 4 });
+    // Each DAG node consumes at most one superstep. Feedback is bounded
+    // inside runStep, independent of LangGraph's default recursion budget.
+    .invoke(
+      { results: {} },
+      { signal, maxConcurrency: 4, recursionLimit: flow.steps.length + 2 },
+    );
   signal.throwIfAborted();
   emit(
     waiting

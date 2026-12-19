@@ -2,6 +2,7 @@ import { RepositoryPicker, CitationView, emptySelection } from "./repository";
 import { PatchButton } from "./patch";
 import { NodeMenu } from "./node-menu";
 import { deleteStep } from "../shared/replace";
+import { layoutFlow } from "../shared/layout";
 import { sampleScript, toolNames } from "../shared/tools";
 import { ApprovalPanel, Versions } from "./approval";
 import { OutputSettings, RoundResults } from "./feedback";
@@ -20,6 +21,7 @@ import {
   ReactFlow,
   Background,
   Controls,
+  MiniMap,
   Handle,
   Position,
   addEdge,
@@ -162,9 +164,10 @@ function Card({ data }: NodeProps<CardNode>) {
         <small>
           {names[role]}
           {role === "condition" &&
+            !data.status &&
             " · " +
               (data.step.maxRevisions
-                ? "最多退回 " + data.step.maxRevisions + " 次"
+                ? "可退回 " + data.step.maxRevisions + " 次"
                 : "只分流")}
           {data.status && " · " + statusLabels[data.status]}
         </small>
@@ -207,7 +210,11 @@ function Card({ data }: NodeProps<CardNode>) {
   );
 }
 const nodeTypes = { agent: Card };
-const fitOptions = { padding: { top: 78, bottom: 55, x: 34 }, maxZoom: 1.1 };
+const fitOptions = {
+  padding: { top: 78, bottom: 55, x: 34 },
+  minZoom: 0.025,
+  maxZoom: 1.1,
+};
 const asNodes = (f: Flow): CardNode[] =>
   f.steps.map((step) => ({
     id: step.id,
@@ -230,6 +237,7 @@ function Studio() {
   const [task, setTask] = useState(example.task);
   const [context, setContext] = useState("");
   const [active, select] = useState("n1");
+  const [overview, setOverview] = useState(false);
   const [mode, setMode] = useState("loading");
   const [catalog, setCatalog] = useState<Catalog>({ models: [] });
   const [settings, setSettings] = useState<{ nodeId?: string }>();
@@ -393,6 +401,11 @@ function Studio() {
     const next = deleteStep(flow, active);
     changeCanvas(next, next.steps[0].id, "已删除节点和相关连线");
   }
+  function arrange() {
+    const next = layoutFlow(flow);
+    if (signature(next) === signature(flow)) return fit();
+    changeCanvas(next, active, "已按依赖关系重新布局");
+  }
   function insert(block: Flow) {
     const next = insertTemplate(flow, block);
     setNodes(asNodes(next));
@@ -408,7 +421,6 @@ function Studio() {
   }
   function add(role: Role, drop?: Step["position"]) {
     if (locked) return;
-    if (nodes.length >= 12) return say("最多添加 12 个节点");
     const local = role === "static";
     if (local && flow.steps.some((s) => s.role === "static"))
       return say("画布已有静态检查节点");
@@ -718,6 +730,7 @@ function Studio() {
     });
   }
   const matchesCanvas = JSON.stringify(snapshot) === JSON.stringify(flow);
+  const positions = new Map(nodes.map((n) => [n.id, n.position]));
   return (
     <main>
       <header>
@@ -800,8 +813,11 @@ function Studio() {
             add={add}
             insert={insert}
             replace={load}
+            arrange={arrange}
           />
           <ReactFlow<CardNode>
+            className={overview ? "overview" : undefined}
+            onMove={(_, viewport) => setOverview(viewport.zoom < 0.75)}
             onDragOver={(event) => {
               if (locked || !event.dataTransfer.types.includes(dragType))
                 return;
@@ -837,13 +853,30 @@ function Studio() {
                     : undefined,
               },
             }))}
-            edges={edges.map((e) => ({
-              ...e,
-              className: e.sourceHandle
-                ? "branch-" + e.sourceHandle
-                : undefined,
-              animated: busy && matchesCanvas,
-            }))}
+            edges={edges.map((e) => {
+              const source = positions.get(e.source),
+                target = positions.get(e.target);
+              // For a short parallel branch keep the descent in its column
+              // and only turn towards the join just above the target.
+              const long = source && target && target.y - source.y > 280;
+              return {
+                ...e,
+                ...(long
+                  ? {
+                      type: "smoothstep",
+                      pathOptions: {
+                        stepPosition: 1,
+                        offset: 24,
+                        borderRadius: 12,
+                      },
+                    }
+                  : {}),
+                className: e.sourceHandle
+                  ? "branch-" + e.sourceHandle
+                  : undefined,
+                animated: busy && matchesCanvas,
+              };
+            })}
             nodeTypes={nodeTypes}
             onNodesChange={onNodesChange}
             onEdgesChange={onEdgesChange}
@@ -871,6 +904,13 @@ function Studio() {
               select(n.id);
               if (!busy) setTab("config");
             }}
+            onNodeDoubleClick={(_, n) =>
+              void fitView({
+                nodes: [{ id: n.id }],
+                maxZoom: 1.1,
+                duration: 220,
+              })
+            }
             onConnectStart={() => say("")}
             onClickConnectStart={() => say("")}
             isValidConnection={(c) => !connectionIssue(edges, c)}
@@ -881,14 +921,34 @@ function Studio() {
             }
             fitView
             fitViewOptions={fitOptions}
-            minZoom={0.15}
+            minZoom={fitOptions.minZoom}
             maxZoom={1.6}
           >
             <Background gap={20} size={1.1} color="#cbd1df" />
-            <Controls showInteractive={false} />
+            <Controls showInteractive={false} fitViewOptions={fitOptions} />
+            {nodes.length > 10 && (
+              <MiniMap<CardNode>
+                pannable
+                zoomable
+                ariaLabel="画布导航"
+                nodeColor={(n) =>
+                  n.id === active
+                    ? "#5146dc"
+                    : n.data.step.role === "condition"
+                      ? "#a38de5"
+                      : "#b4c3e2"
+                }
+                nodeBorderRadius={9}
+                maskColor="rgba(65,76,112,.14)"
+                style={{ width: 142, height: 96 }}
+              />
+            )}
           </ReactFlow>
           <div className="hint">
-            <ArrowDown size={14} /> 拖动圆点连线 · 右键节点替换或删除
+            <ArrowDown size={14} />{" "}
+            {nodes.length > 10
+              ? nodes.length + " 个节点 · 双击聚焦 · 右键替换或删除"
+              : "拖动圆点连线 · 右键节点替换或删除"}
           </div>
         </section>
         <aside>

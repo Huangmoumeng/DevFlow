@@ -26,10 +26,11 @@ for (const pass of [true, false]) {
       const web = flow.steps.find((s) => s.id === active)!;
       assert.equal(web.modelId, original.steps[2].modelId);
       assert.equal(web.prompt, "build my view");
-      assert.deepEqual(
-        flow.steps.find((s) => s.id === "n4"),
-        original.steps[3],
-      );
+      const backend = flow.steps.find((s) => s.id === "n4")!;
+      assert.deepEqual(backend, {
+        ...original.steps[3],
+        position: backend.position,
+      });
       assert.ok(
         !flow.links.some((e) => e.source === "n3" || e.target === "n3"),
       );
@@ -93,7 +94,7 @@ for (const pass of [true, false]) {
 test("replacement preserves conditional entries, rejects incompatible templates and never splices deleted edges", () => {
   const full = template("全栈功能开发");
   const next = replaceStep(full, "n3", front).flow;
-  assert.throws(() => replaceStep(next, "n4", front), /12/);
+  validFlowSchema.parse(replaceStep(next, "n4", template("后端接口设计")).flow);
   assert.throws(
     () => replaceStep(full, "n3", template("本地静态检查")),
     /静态检查/,

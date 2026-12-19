@@ -89,7 +89,7 @@ export function createApp(env: NodeJS.ProcessEnv = process.env) {
     if (!flow.success)
       return res
         .status(400)
-        .json({ error: "请检查需求、节点配置及数量（1–12 个）" });
+        .json({ error: "请检查需求、节点配置及连线，至少保留一个节点" });
     try {
       validateGraph(flow.data);
     } catch (e) {
@@ -222,7 +222,7 @@ export function createApp(env: NodeJS.ProcessEnv = process.env) {
     if (!parsed.success)
       return res
         .status(400)
-        .json({ error: "请填写需求和节点信息，最多 12 个节点" });
+        .json({ error: "请填写需求和节点信息，至少保留一个节点" });
     try {
       validateGraph(parsed.data);
     } catch (e) {

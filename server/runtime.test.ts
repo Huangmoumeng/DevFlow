@@ -5,6 +5,7 @@ import { feedbackFlow } from "../shared/templates.ts";
 import {
   flowSchema,
   validFlowSchema,
+  validateGraph,
   type Flow,
   type RunEvent,
 } from "../shared/flow.ts";
@@ -22,6 +23,62 @@ async function simulate(flow: Flow, agent: Agent) {
   await execute(flow, agent, (e) => log.push(e), AbortSignal.timeout(5000));
   return log;
 }
+test("long workflows and dense dependency graphs have no fixed node or edge cap", async () => {
+  const steps = Array.from({ length: 40 }, (_, i) => ({
+    ...feedbackFlow.steps[1],
+    id: "n" + i,
+  }));
+  const links = steps
+    .slice(1)
+    .flatMap((step, i) =>
+      steps
+        .slice(Math.max(0, i - 1), i + 1)
+        .map((parent) => ({ source: parent.id, target: step.id })),
+    );
+  assert.ok(links.length > 66);
+  const flow = validFlowSchema.parse({ task: "deep", steps, links });
+  const log = await simulate(flow, async (step) => step.id);
+  assert.equal(log.filter((e) => e.type === "done").length, 40);
+  assert.equal(log.at(-1)?.type, "finish");
+  assert.throws(
+    () =>
+      validateGraph({
+        ...flow,
+        links: [...links, { source: "n39", target: "n0" }],
+      }),
+    /循环/,
+  );
+});
+test("a single review can send more than twelve inputs back for revision", async () => {
+  const { steps, links } = template(1);
+  const inputs = Array.from({ length: 15 }, (_, i) => ({
+    ...steps[1],
+    id: "ninput-" + i,
+  }));
+  const flow = validFlowSchema.parse({
+    task: "wide",
+    steps: [...inputs, ...steps.slice(3)],
+    links: [
+      ...inputs.map((s) => ({ source: s.id, target: "n4" })),
+      ...links.filter((e) => e.branch),
+    ],
+  });
+  const log = await simulate(flow, async (s, _t, _i, _sig, _m, ctx) =>
+    s.role !== "condition"
+      ? s.id
+      : ctx?.round === 1
+        ? decision(
+            false,
+            inputs.map((s) => s.id),
+          )
+        : decision(true),
+  );
+  assert.equal(
+    log.filter((e) => e.type === "done" && e.round === 2).length,
+    16,
+  );
+  assert.equal(log.at(-1)?.type, "finish");
+});
 test("a failing gate is bounded, skips the opposite arm, and joins only the selected path", async () => {
   for (const limit of [0, 1, 3]) {
     const flow = template(limit);

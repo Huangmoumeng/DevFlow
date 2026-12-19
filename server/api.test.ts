@@ -22,9 +22,68 @@ import { createApp } from "./app.ts";
 import { verifiedPatchSchema } from "../shared/patch.ts";
 import { catalogSchema } from "../shared/models.ts";
 import { feedbackFlow, templates, toolFlow } from "../shared/templates.ts";
+import { replaceStep } from "../shared/replace.ts";
 import type { AgentContext } from "./runtime.ts";
 
 const flow = { task: "API test", steps: [example.steps[0]], links: [] };
+
+test("expanded full stack draft persists and both design gates join after approval and restart", async (t) => {
+  const template = (name: string) =>
+    templates.find((t) => t.name === name)!.flow;
+  const front = replaceStep(
+    template("全栈功能开发"),
+    "n3",
+    template("前端页面开发"),
+  );
+  const { flow, active: backend } = replaceStep(
+    front.flow,
+    "n4",
+    template("后端接口设计"),
+  );
+  let review:
+    { context: AgentContext; upstream: Record<string, string> } | undefined;
+  const api = await setup(t, async (req, res) => {
+    let raw = "";
+    for await (const chunk of req) raw += chunk;
+    const { messages } = JSON.parse(raw);
+    const input = JSON.parse(messages.at(-1).content);
+    const label = messages[0].content.split("团队的")[1].split("。")[0];
+    if (label === "代码审查") review = input;
+    if (label === "需求分析" || label === "接口契约")
+      return reply(
+        res,
+        JSON.stringify({ summary: label, items: ["contract"] }),
+      );
+    if (label === "页面验收" || label === "接口验收")
+      return reply(
+        res,
+        JSON.stringify({
+          passed: input.context.round === 2,
+          feedback: "check",
+        }),
+      );
+    reply(res, label + input.context.round);
+  });
+  assert.equal(flow.steps.length, 15);
+  assert.equal((await api.request("flow", "PUT", flow)).status, 200);
+  const paused = await readRun(await api.request("runs", "POST", flow));
+  assert.equal(paused.terminal.type, "paused");
+  await api.restart();
+  assert.deepEqual((await api.draft()).flow, JSON.parse(JSON.stringify(flow)));
+  const [run] = await api.history();
+  const done = await savedEvents(
+    await api.request("runs/" + run.id + "/approval", "POST", approve(run)),
+  );
+  assert.equal(done.filter((e) => e.type === "skip").length, 2);
+  assert.deepEqual(
+    Object.values(review!.upstream).sort(),
+    ["测试设计1", "测试设计1", "文档编写1"].sort(),
+  );
+  assert.equal(review!.context.ancestors?.[front.active].output, "前端开发2");
+  assert.equal(review!.context.ancestors?.[backend].output, "后端开发2");
+  assert.ok(done.some((e) => e.id === "n6" && e.type === "done"));
+  assert.equal((await api.history())[0].flow.steps.length, 15);
+});
 
 test("tool planning rejects ordinary text, unknown tools, extra arguments and parallel requests before approval", async (t) => {
   const tool = (name: string, args: object = {}) => ({
