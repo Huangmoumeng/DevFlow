@@ -1,5 +1,7 @@
 import {
   defaultReviewChars,
+  canSplit,
+  splitRole,
   type Flow,
   type Step,
   type RunEvent,
@@ -85,6 +87,7 @@ export function OutputSettings({
               value={step.format ?? "text"}
               onChange={(e) =>
                 update({
+                  split: e.target.value === "artifact" ? undefined : step.split,
                   format:
                     e.target.value === "artifact" ? "artifact" : undefined,
                 })
@@ -94,6 +97,17 @@ export function OutputSettings({
               <option value="artifact">结构化 JSON · 摘要和要点</option>
             </select>
           </label>
+          {canSplit(step) && (
+            <label className="ancestor-choice">
+              <input
+                type="checkbox"
+                checked={splitRole(step)}
+                disabled={locked}
+                onChange={(e) => update({ split: e.target.checked })}
+              />
+              参与自动拆分（需开启工作流拆分）
+            </label>
+          )}
           {step.format && (
             <p>
               模型必须提供 summary 字符串和非空 items
@@ -166,6 +180,13 @@ export function RoundResults({
                     <small>{part ? "已保存" : "待完成"}</small>
                   </summary>
                   <p>{item.scope}</p>
+                  <small>
+                    {item.dependsOn === undefined
+                      ? "兼容计划 · 沿用前序摘要"
+                      : item.dependsOn.length
+                        ? "依赖子任务 " + item.dependsOn.join("、")
+                        : "独立子任务"}
+                  </small>
                   {part?.phase === "part" && <pre>{part.output}</pre>}
                 </details>
               );

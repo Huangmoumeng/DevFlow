@@ -4,6 +4,7 @@ import {
   maxCallSeconds,
   maxRunMinutes,
   defaultSplitLimit,
+  defaultHandoffChars,
   maxRepairs,
   type ExecutionSettings,
 } from "../shared/execution";
@@ -84,7 +85,7 @@ export function ExecutionPanel({
               })
             }
           />
-          自动拆分前后端任务
+          自动拆分任务
         </label>
         {splitting && (
           <>
@@ -109,7 +110,31 @@ export function ExecutionPanel({
                     " 个适用节点。每个节点每轮先规划一次，再逐项调用，最多 " +
                     (1 + splitLimit) +
                     " 次（不含格式修复和重试），可能增加费用。已保存的子任务可以续用。"
-                  : "当前没有适用节点。请给普通前端或后端节点选择模型。结构化输出和文件审查不拆分。"}
+                  : "当前没有适用节点。请给文本节点选模型并开启参与拆分。结构化输出和文件审查不拆分。"}
+            </p>
+            <label>
+              子任务正文预算（字符）
+              <input
+                type="number"
+                step={1}
+                min={0}
+                disabled={locked}
+                placeholder={String(defaultHandoffChars)}
+                value={value.handoffChars ?? ""}
+                onChange={(e) =>
+                  change({
+                    handoffChars:
+                      e.target.value === ""
+                        ? undefined
+                        : e.target.valueAsNumber,
+                  })
+                }
+              />
+            </label>
+            <p>
+              每次只补充本节点声明依赖的正文。返工规划时核对上一版。留空默认{" "}
+              {defaultHandoffChars} 字符，超出时节选，填 0
+              只用摘要。正文会增加输入费用。
             </p>
           </>
         )}

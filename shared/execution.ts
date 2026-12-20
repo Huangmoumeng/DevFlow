@@ -4,6 +4,7 @@ export const defaultCallSeconds = 120;
 export const maxCallSeconds = 1800;
 export const maxRunMinutes = 1440;
 export const defaultSplitLimit = 4;
+export const defaultHandoffChars = 12000;
 export const maxRepairs = 2;
 export const planSchema = z
   .object({
@@ -13,12 +14,29 @@ export const planSchema = z
           .object({
             title: z.string().trim().min(1),
             scope: z.string().trim().min(1),
+            // Older saved plans have no dependency field. Do not rewrite their hashes.
+            dependsOn: z.array(z.number().int().positive()).optional(),
           })
           .strict(),
       )
       .min(1),
   })
   .strict()
+  .superRefine(({ tasks }, ctx) => {
+    for (const [index, task] of tasks.entries()) {
+      const deps = task.dependsOn;
+      if (
+        deps &&
+        (deps.some((n) => n > index) || new Set(deps).size !== deps.length)
+      ) {
+        ctx.addIssue({
+          code: "custom",
+          path: ["tasks", index, "dependsOn"],
+          message: "依赖只能是前面已列出的任务编号，从 1 开始且不可重复",
+        });
+      }
+    }
+  })
   .refine(
     ({ tasks }) =>
       new Set(tasks.map((t) => t.title.toLowerCase())).size === tasks.length,
@@ -38,6 +56,7 @@ export const executionSettingsSchema = z
     instructions: z.string().optional(),
     // Bound paid work by the user's explicit budget, independent of prose length.
     splitLimit: z.number().int().min(2).optional(),
+    handoffChars: z.number().int().nonnegative().optional(),
     repairLimit: z.number().int().min(0).max(maxRepairs).optional(),
     allowTextFallback: z.boolean().optional(),
     promptOnly: z.boolean().optional(),

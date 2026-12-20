@@ -8,13 +8,14 @@
     "dev:api": "tsx watch server/index.ts",
     "dev:web": "vite",
     "check": "tsc --noEmit",
-    "test": "tsx --test server/*.test.ts",
+    "test": "tsx --test server/*.test.ts && npm run eval:handoff",
     "build": "npm run check && vite build && tsc -p tsconfig.server.json",
     "start": "node dist/server/index.js",
     "format": "prettier --write server shared web vite.config.ts",
     "smoke": "node scripts/smoke.mjs",
     "test:dist": "node --test scripts/dist.test.mjs",
-    "eval": "tsx scripts/eval.mjs"
+    "eval": "tsx scripts/eval.mjs",
+    "eval:handoff": "tsx scripts/eval-handoff.mjs"
   },
   "type": "module",
   "dependencies": {

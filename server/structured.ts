@@ -37,7 +37,14 @@ const schemas = {
     targets: strings,
   }),
   plan: object({
-    tasks: { type: "array", items: object({ title: string, scope: string }) },
+    tasks: {
+      type: "array",
+      items: object({
+        title: string,
+        scope: string,
+        dependsOn: { type: "array", items: { type: "integer" } },
+      }),
+    },
   }),
 };
 export function responseFormat(kind: Kind) {
@@ -63,6 +70,11 @@ function issueText(issue: z.core.$ZodIssue, kind: Kind) {
           : (i ? "." : "") + String(key),
       )
       .join("") || "根对象";
+  if (kind === "plan" && issue.path.includes("dependsOn"))
+    return (
+      path +
+      " 需要数组，只能引用排在当前项之前的正整数编号，从 1 开始且不可重复，无依赖填 []"
+    );
   switch (issue.code) {
     case "unrecognized_keys":
       return path + " 含有未定义字段，请删除多余字段";

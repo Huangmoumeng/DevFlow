@@ -716,13 +716,13 @@ try {
           ? '{"tasks":[]}'
           : JSON.stringify({
               tasks: [
-                { title: "登录表单", scope: "输入验证" },
-                { title: "任务列表", scope: "列表状态" },
+                { title: "登录表单", scope: "输入验证", dependsOn: [] },
+                { title: "任务列表", scope: "列表状态", dependsOn: [1] },
               ],
             })
         : split?.phase === "part"
           ? "摘要：" +
-            split.tasks[split.index].title +
+            split.current.title +
             "完成\n实现片段 " +
             (split.index + 1)
           : failed
@@ -795,7 +795,8 @@ try {
     await page.getByText("配置", { exact: true }).click();
     assert.equal(await nodeLimit.inputValue(), "1600");
     await page.locator(".execution-panel summary").click();
-    await page.getByLabel("自动拆分前后端任务").check();
+    await page.getByLabel("自动拆分任务", { exact: true }).check();
+    await page.getByLabel("子任务正文预算（字符）").fill("9000");
     await page.getByLabel("每个节点最多拆成").fill("8");
     await page.getByLabel("格式错误自动修复").selectOption("1");
     await page.getByLabel("允许普通方案降级为文本").check();
@@ -804,6 +805,10 @@ try {
     await page.reload();
     await page.getByText(/已开启拆分/).waitFor();
     assert.equal(await page.getByLabel("每个节点最多拆成").inputValue(), "8");
+    assert.equal(
+      await page.getByLabel("子任务正文预算（字符）").inputValue(),
+      "9000",
+    );
     assert.equal(await page.getByLabel("格式错误自动修复").inputValue(), "1");
     assert.ok(await page.getByLabel("允许普通方案降级为文本").isChecked());
     await page.getByText("运行工作流", { exact: true }).click();
@@ -815,6 +820,7 @@ try {
     const details = page.locator("aside .split-results");
     await details.getByText(/2\. 任务列表/).click();
     await details.getByText(/实现片段 2/).waitFor();
+    await details.getByText(/依赖子任务 1/).waitFor();
     await page
       .locator("aside")
       .getByText(/格式修复 1 · tasks/)

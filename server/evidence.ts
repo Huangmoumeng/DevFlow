@@ -12,7 +12,7 @@ export type Evidence = {
   complete: boolean;
   passages: string[];
 };
-type Source = {
+export type Source = {
   nodeId: string;
   round: number;
   part: number;
@@ -105,49 +105,68 @@ export function evidenceIndex(history: readonly RunEvent[]) {
     for (const parent of parents) {
       if (results[parent.id]?.type !== "done") continue;
       const round = results[parent.id].round ?? 1;
-      const parts = outputs.get(parent.id + ":" + round);
-      if (!parts) continue;
-      for (const [index, output] of parts) {
-        sources.push({
-          nodeId: parent.id,
+
+      if (parent.modelId === gate.modelId)
+        sources.push(...partsFor(parent.id, round));
+      else
+        for (const part of partsFor(parent.id, round))
+          sources.push({ ...part, allowed: false });
+    }
+    if (sources.length)
+      return selectEvidence(
+        sources,
+        gate.reviewChars ?? defaultReviewChars,
+        queryText,
+      );
+  }
+  function partsFor(nodeId: string, round: number): Source[] {
+    const parts = outputs.get(nodeId + ":" + round);
+    return parts
+      ? Array.from(parts, ([index, output]) => ({
+          nodeId,
           round,
           part: index + 1,
           output,
-          allowed: parent.modelId === gate.modelId,
-        });
-      }
-    }
-    if (!sources.length) return;
-    const shares = allocate(sources, gate.reviewChars ?? defaultReviewChars);
-    const coverage: ReviewCoverage = {
-      parts: sources.length,
-      full: 0,
-      excerpts: 0,
-      chars: 0,
-      withheld: 0,
-    };
-    const evidence: Evidence[] = [];
-    let query: Set<string> | undefined;
-    for (const s of sources) {
-      if (!s.allowed) coverage.withheld++;
-      const limit = shares.get(s) ?? 0;
-      if (!limit) continue;
-      const complete = limit === s.output.length;
-      const passages = complete
-        ? [s.output]
-        : sample(s.output, limit, (query ??= keywords(queryText)));
-      if (!passages.length) continue;
-      coverage[complete ? "full" : "excerpts"]++;
-      coverage.chars += passages.reduce((n, p) => n + p.length, 0);
-      evidence.push({
-        nodeId: s.nodeId,
-        round: s.round,
-        part: s.part,
-        complete,
-        passages,
-      });
-    }
-    return { coverage, evidence };
+          allowed: true,
+        }))
+      : [];
   }
-  return { record, select };
+  return { record, select, partsFor };
+}
+
+export function selectEvidence(
+  sources: Source[],
+  budget: number,
+  queryText: string,
+) {
+  const shares = allocate(sources, budget);
+  const coverage: ReviewCoverage = {
+    parts: sources.length,
+    full: 0,
+    excerpts: 0,
+    chars: 0,
+    withheld: 0,
+  };
+  const evidence: Evidence[] = [];
+  let query: Set<string> | undefined;
+  for (const s of sources) {
+    if (!s.allowed) coverage.withheld++;
+    const limit = shares.get(s) ?? 0;
+    if (!limit) continue;
+    const complete = limit === s.output.length;
+    const passages = complete
+      ? [s.output]
+      : sample(s.output, limit, (query ??= keywords(queryText)));
+    if (!passages.length) continue;
+    coverage[complete ? "full" : "excerpts"]++;
+    coverage.chars += passages.reduce((n, p) => n + p.length, 0);
+    evidence.push({
+      nodeId: s.nodeId,
+      round: s.round,
+      part: s.part,
+      complete,
+      passages,
+    });
+  }
+  return { coverage, evidence };
 }

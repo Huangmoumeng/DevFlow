@@ -66,6 +66,7 @@ export const flowSchema = z.object({
           .optional(),
         maxRevisions: z.number().int().min(0).max(3).optional(),
         reviewChars: z.number().int().nonnegative().optional(),
+        split: z.boolean().optional(),
         format: z.literal("artifact").optional(),
         includeAncestors: z.boolean().optional(),
         modelId: z.uuid().optional(),
@@ -109,8 +110,19 @@ export function executionMode(flow: Flow, defaultMode: "demo" | "model") {
 export function usesModel(step: Step, defaultMode: string) {
   return modelRole(step) && (!!step.modelId || defaultMode === "model");
 }
+export function canSplit(step: Step) {
+  return (
+    !step.format &&
+    ["web", "api", "custom", "plan", "test", "docs", "review"].includes(
+      step.role,
+    )
+  );
+}
 export function splitRole(step: Step) {
-  return !step.format && (step.role === "web" || step.role === "api");
+  return (
+    canSplit(step) &&
+    (step.split ?? (step.role === "web" || step.role === "api"))
+  );
 }
 export function defaultModeChanged(run: Run, current: string) {
   return (
@@ -506,6 +518,9 @@ export function graphLayers(flow: Flow) {
 
 export function validateGraph(flow: Flow) {
   const parts = flow.execution?.splitLimit;
+  const handoff = flow.execution?.handoffChars;
+  if (handoff !== undefined && (!Number.isSafeInteger(handoff) || handoff < 0))
+    throw Error("子任务正文预算应为非负整数或留空");
   if (parts !== undefined && (!Number.isSafeInteger(parts) || parts < 2))
     throw Error("拆分数量上限必须是至少为 2 的整数");
   if (!executionSettingsSchema.optional().safeParse(flow.execution).success)
@@ -529,6 +544,8 @@ export function validateGraph(flow: Flow) {
     list.push(source);
   }
   for (const step of flow.steps) {
+    if (step.split !== undefined && !canSplit(step))
+      throw Error("仅普通文本角色能单独设置任务拆分");
     if (
       step.maxOutputTokens !== undefined &&
       (!modelRole(step) ||

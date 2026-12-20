@@ -552,6 +552,10 @@ test("round checkpoints survive restart and SSE replays the decision, latest art
   assert.equal(calls.length, 8);
   assert.equal(calls.filter((k) => k === "前端开发2").length, 1);
   assert.deepEqual(inputs.at(-2)?.upstream, { n2: "fixed", n3: "unchanged" });
+  assert.deepEqual(inputs.at(-2)?.context.ancestors?.n2, {
+    label: "前端开发",
+    source: "upstream.n2",
+  });
   const ancestors = inputs.at(-1)?.context.ancestors;
   assert.ok(ancestors);
   assert.equal(ancestors.n2.output, "fixed");
@@ -1181,8 +1185,8 @@ test("split work survives SSE replay and restart; resume only calls the unfinish
         res,
         JSON.stringify({
           tasks: [
-            { title: "登录", scope: "表单验证" },
-            { title: "任务", scope: "任务列表" },
+            { title: "登录", scope: "表单验证", dependsOn: [] },
+            { title: "任务", scope: "任务列表", dependsOn: [1] },
           ],
         }),
         "stop",
@@ -1244,7 +1248,12 @@ test("split work survives SSE replay and restart; resume only calls the unfinish
   assert.match(calls[3].data, /POST \/login/);
   assert.match(calls[4].data, /GET \/tasks/);
   assert.match(calls[4].data, /POST \/login/);
-  assert.doesNotMatch(calls.map((c) => c.data).join(""), /实现细节/);
+  assert.match(calls[2].data, /完整实现细节/);
+  assert.deepEqual(
+    JSON.parse(calls[3].data).context.split,
+    JSON.parse(calls[2].data).context.split,
+  );
+  assert.doesNotMatch(calls[4].data, /实现细节/);
   const [saved] = await api.history();
   assert.deepEqual(
     saved.metrics?.nodes.map((n) => n.splitStage),
@@ -1269,6 +1278,73 @@ test("split work survives SSE replay and restart; resume only calls the unfinish
   );
 });
 
+test("queue test plan repairs a forward reference, survives repeated provider 503s and resumes after restart", async (t) => {
+  captureFailures(t);
+  let attempts = 0,
+    plans = 0,
+    produced = 0;
+  const observed: unknown[] = [];
+  const api = await setup(t, async (req, res) => {
+    let raw = "";
+    for await (const chunk of req) raw += chunk;
+    const { messages } = JSON.parse(raw);
+    const { split, repair } = JSON.parse(messages[1].content).context;
+    if (split.phase === "plan") {
+      plans++;
+      if (repair) observed.push(repair.issue);
+      return reply(
+        res,
+        JSON.stringify({
+          tasks: [
+            { title: "规则", scope: "消息去重", dependsOn: [] },
+            { title: "用例", scope: "重试", dependsOn: [repair ? 1 : 2] },
+          ],
+        }),
+      );
+    }
+    if (split.index === 0) {
+      produced++;
+      return reply(res, "摘要：规则已定\n按租户和编号去重");
+    }
+    attempts++;
+    observed.push(split.dependencies);
+    if (attempts <= 2) {
+      res.writeHead(503, {
+        "Content-Type": "application/json",
+        "Retry-After": "0.01",
+      });
+      res.end(JSON.stringify({ error: { message: "temporary" } }));
+      return;
+    }
+    reply(res, "摘要：完成测试设计");
+  });
+  const job = {
+    task: "队列消费",
+    steps: [{ ...example.steps[0], role: "test", split: true }],
+    links: [],
+    execution: { splitLimit: 2, repairLimit: 1 },
+  };
+  const first = await readRun(await api.request("runs", "POST", job));
+  assert.equal(first.terminal.type, "failed");
+  assert.equal(first.events.filter((e) => e.type === "repair").length, 1);
+  assert.match(String(observed[0]), /dependsOn.*之前/);
+  assert.equal(attempts, 2);
+  await api.restart();
+  const route = "runs/" + first.terminal.runId;
+  const events = await savedEvents(
+    await api.request(route + "/resume", "POST", { attempt: 1 }),
+  );
+  assert.deepEqual([attempts, plans, produced], [3, 2, 1]);
+  assert.deepEqual(observed[1], observed[2]);
+  assert.deepEqual(observed[1], observed[3]);
+  assert.match(JSON.stringify(observed[3]), /按租户和编号去重/);
+  assert.deepEqual(
+    await savedEvents(await api.request(route + "/events?attempt=2")),
+    events,
+  );
+  assert.equal(attempts, 3);
+});
+
 test("split plan validation rejects invalid, duplicate or excessive tasks before any execution", async (t) => {
   const item = { title: "登录", scope: "表单" };
   const invalid = [
@@ -1276,6 +1352,11 @@ test("split plan validation rejects invalid, duplicate or excessive tasks before
     ...[
       [],
       [item, item],
+      [{ ...item, dependsOn: [1] }],
+      [item, { ...item, title: "B", dependsOn: [1, 1] }],
+      [item, { ...item, title: "B", dependsOn: [3] }],
+      [item, { ...item, title: "B", dependsOn: [0] }],
+      [item, { ...item, title: "B", dependsOn: ["1"] }],
       [item, { ...item, title: "B" }, { ...item, title: "C" }],
       [{ ...item, tool: "run" }],
     ].map((tasks) => JSON.stringify({ tasks })),

@@ -178,6 +178,9 @@ export async function execute(
     const limit = flow.execution?.splitLimit;
     if (limit && splitRole(step) && modelWork(step))
       return executeSplit({
+        previousParts: feedback
+          ? evidence.partsFor(step.id, results[step.id]?.round ?? 1)
+          : [],
         step,
         task: flow.task,
         upstream,

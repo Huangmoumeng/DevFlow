@@ -31,6 +31,21 @@ import {
 } from "../shared/tokens.ts";
 
 type Results = Record<string, string>;
+// Only compact the wire payload. Graph state and historical versions stay intact.
+function promptContext(context: AgentContext | undefined, upstream: Results) {
+  if (!context?.ancestors) return context;
+  return {
+    ...context,
+    ancestors: Object.fromEntries(
+      Object.entries(context.ancestors).map(([id, entry]) => [
+        id,
+        entry.output === upstream[id]
+          ? { label: entry.label, source: "upstream." + id }
+          : entry,
+      ]),
+    ),
+  };
+}
 const providerUsage = z.object({
   usage: z.object({
     prompt_tokens: z.number().int().nonnegative(),
@@ -217,7 +232,12 @@ export function modelAgent(
         : "");
     const text = await complete(
       system,
-      { task, upstream, context, files: reviewing ? files : undefined },
+      {
+        task,
+        upstream,
+        context: promptContext(context, upstream),
+        files: reviewing ? files : undefined,
+      },
       step,
       signal,
       metrics,
