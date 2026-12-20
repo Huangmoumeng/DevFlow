@@ -3,7 +3,7 @@ import {
   idleTimeoutMs,
   maxCallSeconds,
   maxRunMinutes,
-  maxParts,
+  defaultSplitLimit,
   maxRepairs,
   type ExecutionSettings,
 } from "../shared/execution";
@@ -25,6 +25,11 @@ export function ExecutionPanel({
   update: (next?: ExecutionSettings) => void;
 }) {
   const { instructions, callSeconds, runMinutes, splitLimit } = value;
+  const splitting = splitLimit !== undefined;
+  const validSplit =
+    splitLimit !== undefined &&
+    Number.isSafeInteger(splitLimit) &&
+    splitLimit >= 2;
   const call = callSeconds ?? defaultMs / 1000;
   function change(patch: ExecutionSettings) {
     const next = { ...value, ...patch };
@@ -35,7 +40,7 @@ export function ExecutionPanel({
     <details className="execution-panel">
       <summary>
         统一要求与超时设置
-        {splitLimit ? " · 已开启拆分" : " · 自动拆分"}
+        {splitting ? " · 已开启拆分" : " · 自动拆分"}
         <small>
           单次 {call} 秒 ·{" "}
           {runMinutes ? "总时限 " + runMinutes + " 分钟" : "不限总时长"}
@@ -45,7 +50,6 @@ export function ExecutionPanel({
         工作流统一要求
         <textarea
           rows={4}
-          maxLength={2000}
           disabled={locked}
           value={instructions ?? ""}
           placeholder="例如，本轮只做登录和订单查询。前端使用 Vue 3，后端使用 Spring Boot。"
@@ -56,11 +60,7 @@ export function ExecutionPanel({
       </label>
       <button
         type="button"
-        disabled={
-          locked ||
-          !!instructions?.includes(focused) ||
-          (instructions?.length ?? 0) + focused.length + 1 > 2000
-        }
+        disabled={locked || !!instructions?.includes(focused)}
         onClick={() =>
           change({
             instructions: [instructions, focused].filter(Boolean).join("\n"),
@@ -77,37 +77,39 @@ export function ExecutionPanel({
           <input
             type="checkbox"
             disabled={locked}
-            checked={!!splitLimit}
+            checked={splitting}
             onChange={(e) =>
-              change({ splitLimit: e.target.checked ? 4 : undefined })
+              change({
+                splitLimit: e.target.checked ? defaultSplitLimit : undefined,
+              })
             }
           />
           自动拆分前后端任务
         </label>
-        {splitLimit && (
+        {splitting && (
           <>
             <label>
               每个节点最多拆成
-              <select
-                value={splitLimit}
+              <input
+                type="number"
+                min={2}
+                step={1}
+                aria-invalid={!validSplit}
+                value={Number.isNaN(splitLimit) ? "" : splitLimit}
                 disabled={locked}
-                onChange={(e) => change({ splitLimit: Number(e.target.value) })}
-              >
-                {Array.from({ length: maxParts - 1 }, (_, i) => (
-                  <option key={i} value={i + 2}>
-                    {i + 2} 项
-                  </option>
-                ))}
-              </select>
+                onChange={(e) => change({ splitLimit: e.target.valueAsNumber })}
+              />
             </label>
             <p>
-              {eligible
-                ? "当前有 " +
-                  eligible +
-                  " 个适用节点。每个节点每轮先规划一次，再逐项调用，最多 " +
-                  (1 + splitLimit) +
-                  " 次（不含格式修复和重试），可能增加费用。已保存的子任务可以续用。"
-                : "当前没有适用节点。请给普通前端或后端节点选择模型。结构化输出和文件审查不拆分。"}
+              {!validSplit
+                ? "请输入至少为 2 的整数。"
+                : eligible
+                  ? "当前有 " +
+                    eligible +
+                    " 个适用节点。每个节点每轮先规划一次，再逐项调用，最多 " +
+                    (1 + splitLimit) +
+                    " 次（不含格式修复和重试），可能增加费用。已保存的子任务可以续用。"
+                  : "当前没有适用节点。请给普通前端或后端节点选择模型。结构化输出和文件审查不拆分。"}
             </p>
           </>
         )}

@@ -1045,7 +1045,6 @@ function Studio() {
                   aria-label="工作流需求"
                   disabled={locked}
                   rows={4}
-                  maxLength={4000}
                   value={task}
                   onChange={(e) => setTask(e.target.value)}
                 />
@@ -1077,7 +1076,6 @@ function Studio() {
                   </summary>
                   <textarea
                     aria-label="共享上下文"
-                    maxLength={4000}
                     rows={4}
                     disabled={locked}
                     placeholder="填写接口约定、业务规则或验收标准。请勿填写密钥。"
@@ -1111,7 +1109,6 @@ function Studio() {
                       节点名称
                       <input
                         disabled={locked}
-                        maxLength={32}
                         value={current.label}
                         onChange={(e) => edit({ label: e.target.value })}
                       />
@@ -1180,7 +1177,6 @@ function Studio() {
                           <textarea
                             rows={4}
                             disabled={locked}
-                            maxLength={3000}
                             value={current.prompt}
                             onChange={(e) => edit({ prompt: e.target.value })}
                           />
@@ -1238,7 +1234,6 @@ function Studio() {
                           <textarea
                             rows={5}
                             disabled={locked}
-                            maxLength={3000}
                             value={current.prompt}
                             onChange={(e) => edit({ prompt: e.target.value })}
                           />

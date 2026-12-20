@@ -790,14 +790,14 @@ try {
     assert.equal(await nodeLimit.inputValue(), "1600");
     await page.locator(".execution-panel summary").click();
     await page.getByLabel("自动拆分前后端任务").check();
-    await page.getByLabel("每个节点最多拆成").selectOption("2");
+    await page.getByLabel("每个节点最多拆成").fill("8");
     await page.getByLabel("格式错误自动修复").selectOption("1");
     await page.getByLabel("允许普通方案降级为文本").check();
     await page.getByText("保存", { exact: true }).click();
     await page.getByText("工作流已保存").waitFor();
     await page.reload();
     await page.getByText(/已开启拆分/).waitFor();
-    assert.equal(await page.getByLabel("每个节点最多拆成").inputValue(), "2");
+    assert.equal(await page.getByLabel("每个节点最多拆成").inputValue(), "8");
     assert.equal(await page.getByLabel("格式错误自动修复").inputValue(), "1");
     assert.ok(await page.getByLabel("允许普通方案降级为文本").isChecked());
     await page.getByText("运行工作流", { exact: true }).click();

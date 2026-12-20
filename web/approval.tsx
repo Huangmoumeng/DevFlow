@@ -104,7 +104,6 @@ export function ApprovalPanel({
         <textarea
           value={comment}
           onChange={(e) => setComment(e.target.value)}
-          maxLength={1000}
           rows={2}
           disabled={locked}
           placeholder="拒绝时必填，通过后意见会传给下游"

@@ -38,7 +38,7 @@ const response = z.object({
         file: z.number().int().positive(),
         start: z.number().int().positive(),
         end: z.number().int().positive(),
-        note: z.string().trim().min(1).max(1500),
+        note: z.string().trim().min(1),
       }),
     )
     .min(1)

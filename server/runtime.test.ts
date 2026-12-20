@@ -227,12 +227,12 @@ test("single fenced artifacts can be extracted while multiple objects and arrays
   for (const bad of [
     artifact + "\n" + artifact,
     "解释 [" + artifact + "]",
-    JSON.stringify({ summary: "ok", items: ["a".repeat(1501)] }),
+    JSON.stringify({ summary: "ok", items: [" "] }),
   ]) {
     await assert.rejects(
       simulate(job, async () => bad),
       (err) =>
-        err instanceof Error && /JSON|items\[0\].*1500/.test(err.message),
+        err instanceof Error && /JSON|items\[0\].*不能为空/.test(err.message),
     );
   }
 });

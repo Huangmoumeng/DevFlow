@@ -174,9 +174,9 @@ export function modelAgent(
       repository && !planning && step.role !== "condition" && !step.format;
     const contract =
       step.role === "condition"
-        ? '只返回 JSON {"passed":false,"feedback":"说明原因及具体修改意见","targets":["直接上游ID"]}。审核最新上游结果。通过时 passed 为 true 且 targets 为空。未通过时 targets 仅可选 context.candidates 的键，空数组表示全部。feedback 始终非空，最多2000字。'
+        ? '只返回 JSON {"passed":false,"feedback":"说明原因及具体修改意见","targets":["直接上游ID"]}。审核最新上游结果。通过时 passed 为 true 且 targets 为空。未通过时 targets 仅可选 context.candidates 的键，空数组表示全部。feedback 始终非空，聚焦可执行的修改意见。'
         : step.format
-          ? '只返回 JSON {"summary":"摘要","items":["要点"]}。摘要不超过2000字，包含1到20个非空要点，每项最多1500字。'
+          ? '只返回 JSON {"summary":"摘要","items":["要点"]}。summary 是非空字符串，items 是非空字符串数组，每个要点用一条非空字符串表达，合并重复项。'
           : "";
     const system =
       "你是软件研发团队的" +

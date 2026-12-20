@@ -981,6 +981,85 @@ test("structured: no format retries on generic 400, authentication, truncation, 
   assert.equal(count, 5);
 });
 
+test("long contracts, feedback and task scopes survive validation, revision, storage and replay without repairs", async (t) => {
+  const artifact = {
+    summary: "摘".repeat(2200),
+    items: Array.from({ length: 23 }, (_, i) => i + "项".repeat(1600)),
+  };
+  const tasks = Array.from({ length: 8 }, (_, i) => ({
+    title: i + "标题".repeat(45),
+    scope: "目标".repeat(550),
+  }));
+  const feedback = "修改".repeat(1200);
+  const summary = "验收".repeat(400);
+  const stages: string[] = [];
+  let forwarded = false;
+  const api = await setup(t, async (req, res) => {
+    let raw = "";
+    for await (const chunk of req) raw += chunk;
+    const { messages } = JSON.parse(raw);
+    const { context, upstream } = JSON.parse(messages[1].content);
+    const { split, round } = context;
+    if (split) {
+      stages.push(split.phase + round);
+      if (split.phase === "plan") return reply(res, JSON.stringify({ tasks }));
+      return reply(res, "摘要：" + summary + "\n实现");
+    }
+    if (context.candidates) {
+      forwarded = upstream.n2.includes(summary);
+      return reply(
+        res,
+        JSON.stringify({
+          passed: round === 2,
+          feedback,
+          targets: round === 1 ? ["n2"] : [],
+        }),
+      );
+    }
+    if (
+      messages[0].content.includes("接口契约") &&
+      !Object.keys(upstream).length
+    )
+      return reply(res, JSON.stringify(artifact));
+    reply(res, "完成");
+  });
+  const job = {
+    ...feedbackFlow,
+    task: "需".repeat(4500),
+    context: "境".repeat(4300),
+    execution: { instructions: "统".repeat(2200), splitLimit: 8 },
+    steps: feedbackFlow.steps.map((s) =>
+      s.id === "n3" ? { ...s, role: "custom", prompt: "例".repeat(3300) } : s,
+    ),
+  };
+  assert.equal((await api.request("flow", "PUT", job)).status, 200);
+  const events = await savedEvents(await api.request("runs", "POST", job));
+  assert.equal(
+    events.some((e) => e.type === "repair"),
+    false,
+  );
+  assert.equal(stages.filter((s) => s === "part2").length, 8);
+  assert.equal(stages.filter((s) => s === "plan2").length, 1);
+  assert.ok(forwarded);
+  assert.deepEqual(events.find((e) => e.artifact)?.artifact, artifact);
+  assert.equal(events.find((e) => e.decision)?.decision?.feedback, feedback);
+  const plan = events.find(
+    (e) => e.round === 2 && e.split?.phase === "plan",
+  )?.split;
+  assert.ok(plan?.phase === "plan");
+  assert.deepEqual(plan.plan.tasks, tasks);
+  await api.restart();
+  assert.deepEqual((await api.draft()).flow, job);
+  const [saved] = await api.history();
+  assert.deepEqual(saved.events, events);
+  assert.deepEqual(
+    await savedEvents(
+      await api.request("runs/" + saved.id + "/events?attempt=1"),
+    ),
+    events,
+  );
+});
+
 test("split work survives SSE replay and restart; resume only calls the unfinished part and downstream", async (t) => {
   const calls: { phase: string; limit: number; data: string }[] = [];
   let fail = true;
@@ -1113,7 +1192,7 @@ test("split plan validation rejects invalid, duplicate or excessive tasks before
     links: [],
     execution: { splitLimit: 2, repairLimit: 0 },
   };
-  for (const splitLimit of [1, 7, 2.5]) {
+  for (const splitLimit of [1, -1, 2.5]) {
     await assertApiError(
       await api.request("runs", "POST", { ...job, execution: { splitLimit } }),
       400,
@@ -1160,7 +1239,7 @@ test("workflow settings persist and apply to every model role, overriding the se
     { runMinutes: 0 },
     { runMinutes: 1441 },
     { runMinutes: 1.1 },
-    { instructions: "x".repeat(2001) },
+    { instructions: 42 },
     { other: true },
   ]) {
     assert.equal(
@@ -2438,6 +2517,38 @@ test("legacy failures and different execution modes cannot be resumed", async (t
   } finally {
     db.close();
   }
+});
+
+test("parallel cancellation counts the dispatched sibling request without guessing its usage", async (t) => {
+  captureFailures(t);
+  const responses = new Map<string, ServerResponse>();
+  const api = await setup(t, async (req, res) => {
+    let body = "";
+    for await (const chunk of req) body += chunk;
+    const prompt = JSON.parse(body).messages[0].content;
+    const id = example.steps.find((s) => prompt.includes(s.prompt))!.id;
+    if (id === "n1") return reply(res, "contract", "stop", 10);
+    responses.set(id, res);
+    if (responses.size === 2)
+      reply(responses.get("n2")!, "partial", "length", 12);
+    // n3 has reached the provider but never sends a response.
+  });
+  const run = await readRun(await api.request("runs", "POST", example));
+  assert.equal(run.terminal.type, "failed");
+  assert.equal(run.events.at(-1)?.code, "truncated");
+  assert.equal(run.events.at(-1)?.nodeId, "n2");
+  assert.equal(responses.size, 2);
+  const [saved] = await api.history();
+  assert.equal(saved.metrics?.requests, 3);
+  assert.equal(saved.metrics?.measuredResponses, 2);
+  assert.equal(saved.metrics?.outputTokens, 22);
+  assert.equal(saved.metrics?.retries, 0);
+  const interrupted =
+    saved.metrics?.nodes.filter((n) => n.nodeId === "n3") ?? [];
+  assert.equal(interrupted.length, 1);
+  assert.equal(interrupted[0].outcome, "error");
+  assert.equal(interrupted[0].usage, undefined);
+  assert.equal(saved.checkpoint?.index?.entries.length, 1);
 });
 
 test("parallel success commits before sibling failure and is reused at the join", async (t) => {

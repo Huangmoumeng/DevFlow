@@ -10,23 +10,23 @@ const id = nodeIdSchema;
 export const decisionSchema = z
   .object({
     passed: z.boolean(),
-    feedback: z.string().trim().min(1).max(2000),
+    feedback: z.string().trim().min(1),
     targets: z.array(id).optional(),
   })
   .strict()
   .refine((d) => !d.passed || !d.targets?.length);
 export const artifactSchema = z
   .object({
-    summary: z.string().trim().min(1).max(2000),
-    items: z.array(z.string().trim().min(1).max(1500)).min(1).max(20),
+    summary: z.string().trim().min(1),
+    items: z.array(z.string().trim().min(1)).min(1),
   })
   .strict();
 export type Decision = z.infer<typeof decisionSchema>;
 export type Artifact = z.infer<typeof artifactSchema>;
 export const branchSchema = z.enum(["pass", "fail"]);
 export const flowSchema = z.object({
-  task: z.string().trim().min(1).max(4000),
-  context: z.string().max(4000).optional(),
+  task: z.string().trim().min(1),
+  context: z.string().optional(),
   execution: executionSettingsSchema.optional(),
   steps: z
     .array(
@@ -57,8 +57,8 @@ export const flowSchema = z.object({
         includeAncestors: z.boolean().optional(),
         modelId: z.uuid().optional(),
         maxOutputTokens: tokenLimitSchema.optional(),
-        label: z.string().trim().min(1).max(32),
-        prompt: z.string().trim().min(1).max(3000),
+        label: z.string().trim().min(1),
+        prompt: z.string().trim().min(1),
         position: z.object({ x: z.number(), y: z.number() }),
       }),
     )
@@ -107,7 +107,7 @@ export function defaultModeChanged(run: Run, current: string) {
 }
 const approvalFields = z.object({
   choice: z.enum(["approve", "reject"]),
-  comment: z.string().trim().max(1000),
+  comment: z.string().trim(),
 });
 export type Approval = z.infer<typeof approvalFields>;
 export const runEventSchema = z
@@ -489,6 +489,9 @@ export function graphLayers(flow: Flow) {
 }
 
 export function validateGraph(flow: Flow) {
+  const parts = flow.execution?.splitLimit;
+  if (parts !== undefined && (!Number.isSafeInteger(parts) || parts < 2))
+    throw Error("拆分数量上限必须是至少为 2 的整数");
   if (!executionSettingsSchema.optional().safeParse(flow.execution).success)
     throw Error("请检查通用要求和超时设置，时长应为范围内的正整数或留空");
   const checks = flow.steps.filter((step) => step.role === "static");

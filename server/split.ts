@@ -16,21 +16,23 @@ export function splitInstruction(split?: SplitContext) {
     return (
       "\n当前只制定拆分计划，不输出代码。按当前角色和本轮需求划分不重叠、可单独验收的交付项，公共依赖排在前面。简单需求只列一项，复杂需求合并为最多" +
       split.limit +
-      '项。只返回 JSON {"tasks":[{"title":"标题","scope":"目标、边界与验收条件"}]}。标题唯一且不超过80字，scope 不超过600字，不添加字段或外部操作。'
+      '项。只返回 JSON {"tasks":[{"title":"标题","scope":"目标、边界与验收条件"}]}。标题简短且唯一，scope 用非空字符串说明任务范围和交付标准，不添加字段或外部操作。'
     );
   return (
     "\n当前只交付 context.split.tasks 数组的第 " +
     (split.index + 1) +
-    " 项。其他项只作背景，沿用 completed 中已有的接口和组件，不重复生成。第一行用“摘要：”开头，在400字内写清交付、关键接口字段、异常处理和未覆盖项，供下游验收。换行后给出该项的具体方案或关键实现。"
+    " 项。其他项只作背景，沿用 completed 中已有的接口和组件，不重复生成。第一行用“摘要：”开头，简明写清交付、关键接口字段、异常处理和未覆盖项，供下游验收。换行后给出该项的具体方案或关键实现。"
   );
 }
 
 // The full text lives in the split event. Avoid copying long code blocks into
 // each sibling, condition, revision and descendant prompt.
 function brief(text: string) {
-  const summary =
-    text.trim().match(/^摘要[：:]\s*([^\r\n]+)/)?.[1] ?? text.trim();
-  return summary.length <= 500 ? summary : summary.slice(0, 500) + "…（节选）";
+  const summary = text.trim().match(/^摘要[：:]\s*([^\r\n]+)/)?.[1];
+  if (summary) return summary;
+  // No summary marker: do not copy an entire implementation into every prompt.
+  const body = text.trim();
+  return body.length <= 500 ? body : body.slice(0, 500) + "…（正文节选）";
 }
 
 export async function executeSplit({

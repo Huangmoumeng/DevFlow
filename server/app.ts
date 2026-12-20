@@ -465,6 +465,9 @@ export function createApp(env: NodeJS.ProcessEnv = process.env) {
     const began = performance.now();
     const priorMs = run.metrics?.durationMs ?? 0;
     const metrics: NodeMetric[] = [...(run.metrics?.nodes ?? [])];
+    // A graph error can close the run before a cancelled sibling's promise
+    // settles. Snapshot only requests already dispatched; never infer usage.
+    const inFlight = new Map<string, () => NodeMetric>();
     const measure = () =>
       summarizeMetrics(metrics, priorMs + performance.now() - began);
     let collecting = true;
@@ -502,8 +505,9 @@ export function createApp(env: NodeJS.ProcessEnv = process.env) {
       const agents = new Map<string, ReturnType<typeof modelAgent>>();
       await execute(
         run.flow,
-        (step, ...args) => {
-          if (!usesModel(step, mode)) return local(step, ...args);
+        (step, task, upstream, signal, measured, context) => {
+          if (!usesModel(step, mode))
+            return local(step, task, upstream, signal, measured, context);
           const override = resumedOutput(run, step.id);
           // A retry can use different generation options than a sibling on the same model.
           const key = JSON.stringify([
@@ -524,16 +528,34 @@ export function createApp(env: NodeJS.ProcessEnv = process.env) {
             });
             agents.set(key, agent);
           }
+          if (measured) {
+            const started = performance.now();
+            inFlight.set(step.id, () => ({
+              ...measured,
+              nodeId: step.id,
+              round:
+                context && (context.round > 1 || step.role === "condition")
+                  ? context.round
+                  : undefined,
+              durationMs: performance.now() - started,
+              outcome: "error",
+            }));
+          }
           return agent(
             override
               ? { ...step, maxOutputTokens: override.maxOutputTokens }
               : step,
-            ...args,
+            task,
+            upstream,
+            signal,
+            measured,
+            context,
           );
         },
         emit,
         controller.signal,
         (metric) => {
+          inFlight.delete(metric.nodeId);
           if (collecting) metrics.push(metric);
         },
         run.events.slice(0, offset),
@@ -588,6 +610,11 @@ export function createApp(env: NodeJS.ProcessEnv = process.env) {
     } finally {
       collecting = false;
       clock.stop();
+      for (const snapshot of inFlight.values()) {
+        const metric = snapshot();
+        if (metric.requests) metrics.push(metric);
+      }
+      inFlight.clear();
     }
     run.metrics = measure();
     if (run.events.at(-1)?.type === "finish" && run.checkpoint)
