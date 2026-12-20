@@ -3,10 +3,44 @@ import { z } from "zod";
 export const defaultCallSeconds = 120;
 export const maxCallSeconds = 1800;
 export const maxRunMinutes = 1440;
+export const maxParts = 6;
+export const planSchema = z
+  .object({
+    tasks: z
+      .array(
+        z
+          .object({
+            title: z.string().trim().min(1).max(80),
+            scope: z.string().trim().min(1).max(600),
+          })
+          .strict(),
+      )
+      .min(1)
+      .max(maxParts),
+  })
+  .strict()
+  .refine(
+    ({ tasks }) =>
+      new Set(tasks.map((t) => t.title.toLowerCase())).size === tasks.length,
+  );
+export type Plan = z.infer<typeof planSchema>;
+export const splitEventSchema = z.discriminatedUnion("phase", [
+  z.object({ phase: z.literal("plan"), plan: planSchema }),
+  z.object({
+    phase: z.literal("part"),
+    index: z
+      .number()
+      .int()
+      .min(0)
+      .max(maxParts - 1),
+    output: z.string().min(1),
+  }),
+]);
 
 export const executionSettingsSchema = z
   .object({
     instructions: z.string().max(2000).optional(),
+    splitLimit: z.number().int().min(2).max(maxParts).optional(),
     callSeconds: z.number().int().min(1).max(maxCallSeconds).optional(),
     runMinutes: z.number().int().min(1).max(maxRunMinutes).optional(),
   })

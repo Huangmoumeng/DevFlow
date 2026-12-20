@@ -5,6 +5,8 @@ const duration = z.number().nonnegative();
 const count = z.number().int().nonnegative();
 export const nodeMetricSchema = z.object({
   nodeId: z.string(),
+  splitStage: z.enum(["plan", "part"]).optional(),
+  partNumber: z.number().int().positive().optional(),
   round: z.number().int().min(1).max(4).optional(),
   model: z.string().optional(),
   maxOutputTokens: tokenLimitSchema.optional(),

@@ -3,6 +3,7 @@ import {
   idleTimeoutMs,
   maxCallSeconds,
   maxRunMinutes,
+  maxParts,
   type ExecutionSettings,
 } from "../shared/execution";
 
@@ -10,17 +11,19 @@ const focused =
   "先完成一条可验证的核心用户路径。每个角色只交付自己的部分，复用上游结论。实现只展示关键代码和接口，省略脚手架及重复样板。列出后续任务；验收聚焦本轮范围。";
 
 export function ExecutionPanel({
+  eligible,
   value = {},
   defaultMs = defaultCallSeconds * 1000,
   locked,
   update,
 }: {
+  eligible: number;
   value?: ExecutionSettings;
   defaultMs?: number;
   locked: boolean;
   update: (next?: ExecutionSettings) => void;
 }) {
-  const { instructions, callSeconds, runMinutes } = value;
+  const { instructions, callSeconds, runMinutes, splitLimit } = value;
   const call = callSeconds ?? defaultMs / 1000;
   function change(patch: ExecutionSettings) {
     const next = { ...value, ...patch };
@@ -31,6 +34,7 @@ export function ExecutionPanel({
     <details className="execution-panel">
       <summary>
         统一要求与超时设置
+        {splitLimit ? " · 已开启拆分" : " · 自动拆分"}
         <small>
           单次 {call} 秒 ·{" "}
           {runMinutes ? "总时限 " + runMinutes + " 分钟" : "不限总时长"}
@@ -67,6 +71,46 @@ export function ExecutionPanel({
       <p>
         自动发给所有模型节点。适合写本轮范围、技术栈和交付要求，不会改写节点提示词。请勿输入密钥。
       </p>
+      <div className="split-settings">
+        <label className="split-toggle">
+          <input
+            type="checkbox"
+            disabled={locked}
+            checked={!!splitLimit}
+            onChange={(e) =>
+              change({ splitLimit: e.target.checked ? 4 : undefined })
+            }
+          />
+          自动拆分前后端任务
+        </label>
+        {splitLimit && (
+          <>
+            <label>
+              每个节点最多拆成
+              <select
+                value={splitLimit}
+                disabled={locked}
+                onChange={(e) => change({ splitLimit: Number(e.target.value) })}
+              >
+                {Array.from({ length: maxParts - 1 }, (_, i) => (
+                  <option key={i} value={i + 2}>
+                    {i + 2} 项
+                  </option>
+                ))}
+              </select>
+            </label>
+            <p>
+              {eligible
+                ? "当前有 " +
+                  eligible +
+                  " 个适用节点。每个节点每轮先规划一次，再逐项调用，最多 " +
+                  (1 + splitLimit) +
+                  " 次，可能增加费用。已保存的子任务可以续用。"
+                : "当前没有适用节点。请给普通前端或后端节点选择模型。结构化输出和文件审查不拆分。"}
+            </p>
+          </>
+        )}
+      </div>
       <div className="time-fields">
         <label>
           单次模型调用（秒）
@@ -106,8 +150,8 @@ export function ExecutionPanel({
         </label>
       </div>
       <p>
-        总时限留空时，持续有节点完成就会继续。连续 {idle}{" "}
-        秒没有节点提交结果会停止。每次续跑重新计时，等待人工审批不计时。
+        总时限留空时，持续有进展就会继续。连续 {idle}{" "}
+        秒没有节点或子任务提交进度会停止。每次续跑重新计时，等待人工审批不计时。
       </p>
     </details>
   );

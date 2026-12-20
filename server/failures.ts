@@ -1,4 +1,6 @@
 const messages = {
+  invalid_plan:
+    "拆分计划无效，请检查任务数量、标题是否重复和 JSON 格式，再从历史续跑",
   invalid_tool: "工具名称或参数无效，只允许一次已登记的工具调用",
   tool_approval: "缺少与工具请求匹配的人工审批，已阻止执行",
   tool_size: "工具输入或输出超出限制，请缩短内容",

@@ -59,7 +59,8 @@ import "./style.css";
 import "./models.css";
 import {
   connectionIssue,
-  committed,
+  persistedProgress,
+  splitRole,
   reusable,
   rejected,
   canResume,
@@ -488,7 +489,7 @@ function Studio() {
     if (prior && decision?.choice === "reject") {
       return observe(
         target,
-        prior.events.filter(committed),
+        prior.events.filter(persistedProgress),
         true,
         (emit, hooks) =>
           resumeFlow(
@@ -560,7 +561,7 @@ function Studio() {
         ),
       );
     }
-    const reused = prior?.events.filter(committed) ?? [];
+    const reused = prior?.events.filter(persistedProgress) ?? [];
     return observe(target, reused, prior !== undefined, (emit, hooks) =>
       prior
         ? resumeFlow(
@@ -589,10 +590,10 @@ function Studio() {
   }
   function attach(task: Run) {
     const attempt = task.checkpoint?.attempt ?? 1;
-    // The GET stream replays this entire attempt. Only seed earlier done events.
+    // Seed earlier committed nodes and subtask details. GET replays this attempt.
     const reused = task.events
       .slice(0, attemptStart(task.events, attempt))
-      .filter(committed);
+      .filter(persistedProgress);
     const sub = { runId: task.id, attempt };
     setSubscription(sub);
     return observe(task.flow, reused, attempt > 1, (emit, hooks) =>
@@ -688,14 +689,28 @@ function Studio() {
     return f.steps.map((step) => {
       const status = nodeStatus(list, step.id, running);
       const e = list.findLast((item) => item.id === step.id);
+      const plan = list.findLast(
+        (item) =>
+          item.id === step.id &&
+          item.round === e?.round &&
+          item.split?.phase === "plan",
+      )?.split;
+      const parts = list.filter(
+        (item) =>
+          item.id === step.id &&
+          item.round === e?.round &&
+          item.split?.phase === "part",
+      ).length;
       return (
-        <details key={step.id} open={e?.type === "done"}>
+        <details key={step.id} open={e?.type === "done" || !!plan}>
           <summary>
             {step.label}
             <small>
               {e?.type === "skip"
                 ? "已跳过 · 未命中分支"
                 : statusLabels[status]}
+              {plan?.phase === "plan" &&
+                " · 子任务 " + parts + "/" + plan.plan.tasks.length}
             </small>
             {modelRole(step) && (
               <small className="result-model">
@@ -713,7 +728,13 @@ function Studio() {
             .filter((n) => n.nodeId === step.id && n.maxOutputTokens)
             .map((n, i) => (
               <small key={i}>
-                第 {i + 1} 次调用 · {n.outcome === "done" ? "完成" : "失败"} ·{" "}
+                第 {i + 1} 次调用 ·{" "}
+                {n.splitStage === "plan"
+                  ? "制定计划 · "
+                  : n.partNumber
+                    ? "子任务 " + n.partNumber + " · "
+                    : ""}
+                {n.outcome === "done" ? "完成" : "失败"} ·{" "}
                 {n.usage ? "实际输出 " + n.usage.output : "用量未报告"} / 上限{" "}
                 {n.maxOutputTokens} Token
                 {n.reasoningTokens !== undefined &&
@@ -1029,6 +1050,11 @@ function Studio() {
                         : "本地固定样例，不会调用外部模型。"}
                 </p>
                 <ExecutionPanel
+                  eligible={
+                    selection.files.length
+                      ? 0
+                      : assigned.filter(splitRole).length
+                  }
                   value={execution}
                   defaultMs={catalog.defaultCallMs}
                   locked={locked}

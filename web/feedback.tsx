@@ -105,6 +105,33 @@ export function RoundResults({
   const done = events.filter((e) => e.type === "done");
   return (
     <>
+      {events.map((event, i) => {
+        if (event.split?.phase !== "plan") return null;
+        const tasks = event.split.plan.tasks;
+        return (
+          <section className="split-results" key={"plan-" + i}>
+            <strong>第 {event.round ?? 1} 轮 · 拆分计划</strong>
+            {tasks.map((item, index) => {
+              const part = events.find(
+                (e) =>
+                  e.round === event.round &&
+                  e.split?.phase === "part" &&
+                  e.split.index === index,
+              )?.split;
+              return (
+                <details key={index}>
+                  <summary>
+                    {index + 1}. {item.title}
+                    <small>{part ? "已保存" : "待完成"}</small>
+                  </summary>
+                  <p>{item.scope}</p>
+                  {part?.phase === "part" && <pre>{part.output}</pre>}
+                </details>
+              );
+            })}
+          </section>
+        );
+      })}
       {done.map((e, i) => {
         const reason = e.decision;
         const outcome =

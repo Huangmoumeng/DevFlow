@@ -1,6 +1,7 @@
 import { Annotation, END, START, StateGraph } from "@langchain/langgraph";
 import {
   validateGraph,
+  splitRole,
   decisionSchema,
   artifactSchema,
   committed,
@@ -15,8 +16,10 @@ import type { ModelMetrics, NodeMetric } from "../shared/metrics.ts";
 import type { Agent } from "./engine.ts";
 import { toolCallSchema } from "../shared/tools.ts";
 import { invokeTool } from "./tools.ts";
+import { executeSplit, type SplitContext } from "./split.ts";
 
 export type AgentContext = {
+  split?: SplitContext;
   shared?: string;
   ancestors?: Record<
     string,
@@ -105,6 +108,7 @@ export async function execute(
   signal: AbortSignal,
   onMetric?: (metric: NodeMetric) => void,
   history: readonly RunEvent[] = [],
+  canSplit: (step: Step) => boolean = () => false,
 ) {
   const parents = validateGraph(flow);
   let waiting: Step | undefined;
@@ -183,6 +187,20 @@ export async function execute(
       ...(round > 1 || step.role === "condition" ? { round } : {}),
     };
     emit({ type: "start", ...identity });
+    const limit = flow.execution?.splitLimit;
+    if (limit && splitRole(step) && canSplit(step))
+      return executeSplit({
+        step,
+        task: flow.task,
+        upstream,
+        context,
+        limit,
+        agent,
+        history,
+        signal,
+        emit,
+        onMetric,
+      });
     const began = performance.now();
     const measured: ModelMetrics = { requests: 0 };
     let event: RunEvent;

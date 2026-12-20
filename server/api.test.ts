@@ -683,7 +683,7 @@ async function readRun(response: Response) {
   assert.match(terminal.runId, /^[a-f0-9-]{36}$/);
   assert.ok(
     events.every((event) =>
-      ["start", "done", "skip", "pause", "finish", "error"].includes(
+      ["start", "split", "done", "skip", "pause", "finish", "error"].includes(
         event.type,
       ),
     ),
@@ -729,6 +729,155 @@ function reply(
     }),
   );
 }
+
+test("split work survives SSE replay and restart; resume only calls the unfinished part and downstream", async (t) => {
+  const calls: { phase: string; limit: number; data: string }[] = [];
+  let fail = true;
+  const api = await setup(t, async (req, res) => {
+    let body = "";
+    for await (const c of req) body += c;
+    const request = JSON.parse(body);
+    const data = request.messages[1].content;
+    const { split } = JSON.parse(data).context as AgentContext;
+    const phase =
+      split?.phase === "part"
+        ? "part" + split.index
+        : (split?.phase ?? "downstream");
+    calls.push({
+      phase,
+      limit: request.max_tokens ?? request.max_completion_tokens,
+      data,
+    });
+    if (phase === "plan")
+      return reply(
+        res,
+        JSON.stringify({
+          tasks: [
+            { title: "登录", scope: "表单验证" },
+            { title: "任务", scope: "任务列表" },
+          ],
+        }),
+        "stop",
+        12,
+      );
+    if (phase === "part0")
+      return reply(res, "摘要：登录 POST /login\n完整实现细节", "stop", 40);
+    if (phase === "part1" && fail) {
+      fail = false;
+      return reply(res, "partial", "length", 1000);
+    }
+    reply(
+      res,
+      phase === "part1" ? "摘要：GET /tasks\n其他实现细节" : "验收",
+      "stop",
+      20,
+    );
+  });
+  const job = {
+    task: "看板",
+    steps: [{ ...example.steps[1], maxOutputTokens: 1000 }, example.steps[3]],
+    links: [{ source: "n2", target: "n4" }],
+    execution: { splitLimit: 2, instructions: "采用 Vue 3" },
+  };
+  const first = await readRun(await api.request("runs", "POST", job));
+  assert.equal(first.terminal.type, "failed");
+  assert.equal(first.events.at(-1)?.code, "truncated");
+  assert.deepEqual(
+    first.events.map((e) => e.type),
+    ["start", "split", "split", "error"],
+  );
+  const [record] = await api.history();
+  assert.equal(record.checkpoint?.index?.entries.length, 0);
+  await api.restart();
+  const path = "runs/" + record.id;
+  const replay = await readRun(
+    await api.request(path + "/events?attempt=1&afterSeq=1"),
+  );
+  assert.deepEqual(replay.events, first.events.slice(1));
+  const completion = await savedEvents(
+    await api.request(path + "/resume", "POST", {
+      attempt: 1,
+      revision: record.checkpoint!.index!.revision,
+      outputOverride: { nodeId: "n2", maxOutputTokens: 3000 },
+    }),
+  );
+  assert.deepEqual(
+    completion.map((e) => e.type),
+    ["start", "split", "done", "start", "done", "finish"],
+  );
+  assert.deepEqual(
+    calls.map((c) => c.phase),
+    ["plan", "part0", "part1", "part1", "downstream"],
+  );
+  assert.deepEqual(
+    calls.map((c) => c.limit),
+    [1000, 1000, 1000, 3000, 4096],
+  );
+  assert.match(calls[3].data, /POST \/login/);
+  assert.match(calls[4].data, /GET \/tasks/);
+  assert.match(calls[4].data, /POST \/login/);
+  assert.doesNotMatch(calls.map((c) => c.data).join(""), /实现细节/);
+  const [saved] = await api.history();
+  assert.deepEqual(
+    saved.metrics?.nodes.map((n) => n.splitStage),
+    ["plan", "part", "part", "part", undefined],
+  );
+  assert.equal(saved.metrics?.outputTokens, 1092);
+  assert.equal(saved.checkpoint?.index?.entries.length, 2);
+  assert.equal(saved.events.filter((e) => e.split?.phase === "part").length, 2);
+  await api.restart();
+  assert.deepEqual((await api.history())[0], saved);
+  const index = saved.checkpoint!.index!;
+  const fork = await savedEvents(
+    await api.request(path + "/fork", "POST", {
+      seq: index.entries[0].seq,
+      revision: index.revision,
+    }),
+  );
+  assert.equal(fork.filter((e) => e.type === "split").length, 3);
+  assert.deepEqual(
+    calls.slice(5).map((c) => c.phase),
+    ["downstream"],
+  );
+});
+
+test("split plan validation rejects invalid, duplicate or excessive tasks before any execution", async (t) => {
+  const item = { title: "登录", scope: "表单" };
+  const invalid = [
+    "invalid",
+    ...[
+      [],
+      [item, item],
+      [item, { ...item, title: "B" }, { ...item, title: "C" }],
+      [{ ...item, tool: "run" }],
+    ].map((tasks) => JSON.stringify({ tasks })),
+  ];
+  let calls = 0;
+  const api = await setup(t, (_req, res) =>
+    reply(res, invalid[calls++] ?? "unexpected"),
+  );
+  const job = {
+    task: "测试",
+    steps: [example.steps[2]],
+    links: [],
+    execution: { splitLimit: 2 },
+  };
+  for (const splitLimit of [1, 7, 2.5]) {
+    await assertApiError(
+      await api.request("runs", "POST", { ...job, execution: { splitLimit } }),
+      400,
+    );
+  }
+  for (const _ of invalid) {
+    const { terminal, events } = await readRun(
+      await api.request("runs", "POST", job),
+    );
+    assert.equal(terminal.type, "failed");
+    assert.equal(events.at(-1)?.code, "invalid_plan");
+    assert.equal(events.length, 2);
+  }
+  assert.equal(calls, invalid.length);
+});
 
 test("workflow settings persist and apply to every model role, overriding the server timeout", async (t) => {
   const prompts: string[] = [];

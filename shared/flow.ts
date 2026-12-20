@@ -2,7 +2,7 @@ import { citationSchema, manifestSchema, reviewSchema } from "./repository.ts";
 import { runMetricsSchema } from "./metrics.ts";
 import { z } from "zod";
 import { tokenLimitSchema } from "./tokens.ts";
-import { executionSettingsSchema } from "./execution.ts";
+import { executionSettingsSchema, splitEventSchema } from "./execution.ts";
 import { toolCallSchema, toolReceiptSchema } from "./tools.ts";
 
 export const nodeIdSchema = z.string().regex(/^n[a-z0-9-]{1,50}$/);
@@ -96,6 +96,9 @@ export function executionMode(flow: Flow, defaultMode: "demo" | "model") {
 export function usesModel(step: Step, defaultMode: string) {
   return modelRole(step) && (!!step.modelId || defaultMode === "model");
 }
+export function splitRole(step: Step) {
+  return !step.format && (step.role === "web" || step.role === "api");
+}
 export function defaultModeChanged(run: Run, current: string) {
   return (
     (run.defaultMode ?? run.mode) !== current &&
@@ -109,7 +112,16 @@ const approvalFields = z.object({
 export type Approval = z.infer<typeof approvalFields>;
 export const runEventSchema = z
   .object({
-    type: z.enum(["start", "done", "skip", "pause", "error", "finish"]),
+    type: z.enum([
+      "start",
+      "split",
+      "done",
+      "skip",
+      "pause",
+      "error",
+      "finish",
+    ]),
+    split: splitEventSchema.optional(),
     approval: approvalFields
       .extend({
         at: z.number().int().nonnegative(),
@@ -132,8 +144,10 @@ export const runEventSchema = z
     citations: z.array(citationSchema).min(1).max(8).optional(),
   })
   .refine((event) => {
+    if (event.split && event.type !== "split") return false;
     if (event.citations && event.type !== "done") return false;
     if (event.approval && event.type !== "done") return false;
+    if (event.type === "split") return !!event.id && !!event.split;
     if (event.type === "pause") return !!event.id;
     if (event.type === "start" || event.type === "skip") return !!event.id;
     if (event.type === "done") return !!event.id && !!event.text;
@@ -335,7 +349,15 @@ export function forkPrefix(run: Run, seq: number) {
   const end = seq - version.attempt;
   const prefix = run.events.slice(0, end + 1);
   if (prefix.at(-1)?.type !== "done" || prefix.some((e) => e.approval)) return;
-  return prefix.filter(committed);
+  // Carry details only for complete nodes. A fork must not pick up partial siblings.
+  const finished = new Set(
+    prefix.filter(committed).map((e) => e.id + ":" + (e.round ?? 1)),
+  );
+  return prefix.filter(
+    (e) =>
+      committed(e) ||
+      (e.type === "split" && finished.has(e.id + ":" + (e.round ?? 1))),
+  );
 }
 
 // Keep the full log for audit, but hide stale starts from earlier attempts.
@@ -344,7 +366,11 @@ export function currentEvents(events: RunEvent[]) {
     (e, i) =>
       (e.type === "error" || e.type === "pause") && i < events.length - 1,
   );
-  return events.filter((e, i) => i > previous || committed(e));
+  return events.filter((e, i) => i > previous || persistedProgress(e));
+}
+// A durable subtask is reusable, but cannot satisfy an outgoing graph edge.
+export function persistedProgress(e: RunEvent) {
+  return committed(e) || e.type === "split";
 }
 export function committed(e: RunEvent) {
   return e.type === "done" || e.type === "skip";
@@ -569,6 +595,7 @@ export function nodeStatus(
   if (last?.type === "skip") return "skipped";
   const stopped =
     events.at(-1)?.type === "error" || (!running && events.length > 0);
-  if (last?.type === "start") return stopped ? "interrupted" : "start";
+  if (last?.type === "start" || last?.type === "split")
+    return stopped ? "interrupted" : "start";
   return stopped && events.at(-1)?.type !== "pause" ? "skipped" : "waiting";
 }

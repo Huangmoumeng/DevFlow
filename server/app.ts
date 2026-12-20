@@ -20,7 +20,7 @@ import { summarizeMetrics, type NodeMetric } from "../shared/metrics.ts";
 
 import {
   flowSchema,
-  committed,
+  persistedProgress,
   reusable,
   executionMode,
   defaultModeChanged,
@@ -477,12 +477,12 @@ export function createApp(env: NodeJS.ProcessEnv = process.env) {
     function emit(event: RunEvent) {
       if (!collecting) return;
       run.events.push(event);
-      if (event.type === "start" || committed(event)) {
+      if (event.type === "start" || persistedProgress(event)) {
         run.metrics = measure();
         try {
           // Commit each sibling independently before a done frame or downstream work.
           store.checkpoint(run);
-          if (committed(event)) clock.progress();
+          if (persistedProgress(event)) clock.progress();
         } catch {
           run.events.pop();
           throw new ExecutionFailure("checkpoint_failed", event.id);
@@ -532,6 +532,7 @@ export function createApp(env: NodeJS.ProcessEnv = process.env) {
           if (collecting) metrics.push(metric);
         },
         run.events.slice(0, offset),
+        (step) => !repository && usesModel(step, mode),
       );
     } catch (error) {
       const failure = clock.cause

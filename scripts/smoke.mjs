@@ -702,6 +702,23 @@ try {
       request.messages[0].content.includes("最小前端示例"),
     ]);
     const failed = limits.length === 1;
+    const split = JSON.parse(request.messages[1].content).context?.split;
+    const content =
+      split?.phase === "plan"
+        ? JSON.stringify({
+            tasks: [
+              { title: "登录表单", scope: "输入验证" },
+              { title: "任务列表", scope: "列表状态" },
+            ],
+          })
+        : split?.phase === "part"
+          ? "摘要：" +
+            split.tasks[split.index].title +
+            "完成\n实现片段 " +
+            (split.index + 1)
+          : failed
+            ? "partial"
+            : "complete";
     res.setHeader("Content-Type", "application/json");
     res.end(
       JSON.stringify({
@@ -714,7 +731,7 @@ try {
             index: 0,
             message: {
               role: "assistant",
-              content: failed ? "partial" : "complete",
+              content,
             },
             finish_reason: failed ? "length" : "stop",
           },
@@ -768,6 +785,24 @@ try {
     ]);
     await page.getByText("配置", { exact: true }).click();
     assert.equal(await nodeLimit.inputValue(), "1600");
+    await page.locator(".execution-panel summary").click();
+    await page.getByLabel("自动拆分前后端任务").check();
+    await page.getByLabel("每个节点最多拆成").selectOption("2");
+    await page.getByText("保存", { exact: true }).click();
+    await page.getByText("工作流已保存").waitFor();
+    await page.reload();
+    await page.getByText(/已开启拆分/).waitFor();
+    assert.equal(await page.getByLabel("每个节点最多拆成").inputValue(), "2");
+    await page.getByText("运行工作流", { exact: true }).click();
+    await page.getByText("运行完成 · 结果已存入历史").waitFor();
+    await page
+      .locator("aside")
+      .getByText(/子任务 2\/2/)
+      .waitFor();
+    const details = page.locator("aside .split-results");
+    await details.getByText(/2\. 任务列表/).click();
+    await details.getByText(/实现片段 2/).waitFor();
+    assert.deepEqual(limits.slice(2), [1600, 1600, 1600]);
   } finally {
     provider.close();
     provider.closeAllConnections();
