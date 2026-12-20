@@ -8,6 +8,8 @@ export const nodeMetricSchema = z.object({
   round: z.number().int().min(1).max(4).optional(),
   model: z.string().optional(),
   maxOutputTokens: tokenLimitSchema.optional(),
+  reasoningTokens: count.optional(),
+  thinkingDisabled: z.boolean().optional(),
   durationMs: duration,
   requests: count,
   usage: z.object({ input: count, output: count }).optional(),

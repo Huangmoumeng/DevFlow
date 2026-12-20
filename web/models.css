@@ -85,6 +85,19 @@
   max-width: 240px;
   background: white;
 }
+.retry-toggle {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  font-weight: 600;
+  margin: 12px 0 2px;
+}
+.retry-toggle input {
+  width: 16px;
+  height: 16px;
+  accent-color: var(--accent);
+  margin: 0;
+}
 .retry-limit .line {
   margin-top: 10px;
 }

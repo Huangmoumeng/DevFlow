@@ -59,6 +59,38 @@
   margin: 12px 0;
   font-size: 13px;
 }
+.execution-panel {
+  font-size: 13px;
+  margin-top: 14px;
+}
+.execution-panel summary {
+  color: var(--accent);
+  font-weight: 500;
+}
+.execution-panel summary small {
+  font-weight: 400;
+  margin: 5px 0 0 15px;
+}
+.execution-panel button {
+  color: var(--accent);
+  font-size: 12px;
+  padding: 6px 9px;
+}
+.execution-panel p {
+  margin: 7px 0 0;
+}
+.time-fields {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 10px;
+}
+.time-fields label {
+  font-size: 12px;
+  min-width: 0;
+}
+.time-fields input:invalid {
+  border-color: #b42339;
+}
 .shared-notes summary,
 .json-view summary {
   cursor: pointer;

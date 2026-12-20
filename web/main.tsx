@@ -15,6 +15,7 @@ import {
 } from "../shared/templates";
 import { ModelPicker, ModelSettings, type ModelPickerProps } from "./models";
 import { NodeLimit, ResumeButton } from "./output-limit";
+import { ExecutionPanel } from "./execution-settings";
 import type { Catalog } from "../shared/models";
 import { useEffect, useState } from "react";
 import { createRoot } from "react-dom/client";
@@ -238,6 +239,7 @@ function Studio() {
   const [reading, setReading] = useState(false);
   const [task, setTask] = useState(example.task);
   const [context, setContext] = useState("");
+  const [execution, setExecution] = useState<Flow["execution"]>();
   const [active, select] = useState("n1");
   const [overview, setOverview] = useState(false);
   const [mode, setMode] = useState("loading");
@@ -268,6 +270,7 @@ function Studio() {
   const flow: Flow = {
     task,
     context: context || undefined,
+    execution,
     steps: nodes.map((n) => ({ ...n.data.step, position: n.position })),
     links: edges.map(({ source, target, sourceHandle }) => ({
       source,
@@ -315,6 +318,7 @@ function Studio() {
     setEdges(asEdges(f));
     setTask(f.task);
     setContext(f.context ?? "");
+    setExecution(f.execution);
     select(f.steps[0].id);
     setEvents([]);
     setTab("config");
@@ -384,6 +388,7 @@ function Studio() {
     return JSON.stringify([
       f.task,
       f.context,
+      f.execution,
       f.steps,
       f.links.map((l) => [l.source, l.target, l.branch]),
     ]);
@@ -711,6 +716,9 @@ function Studio() {
                 第 {i + 1} 次调用 · {n.outcome === "done" ? "完成" : "失败"} ·{" "}
                 {n.usage ? "实际输出 " + n.usage.output : "用量未报告"} / 上限{" "}
                 {n.maxOutputTokens} Token
+                {n.reasoningTokens !== undefined &&
+                  " · 其中推理 " + n.reasoningTokens}
+                {n.thinkingDisabled && " · 已请求关闭思考"}
               </small>
             ))}
           {e?.receipt && (
@@ -1020,6 +1028,12 @@ function Studio() {
                         ? "本地规则检查，不会调用外部模型。"
                         : "本地固定样例，不会调用外部模型。"}
                 </p>
+                <ExecutionPanel
+                  value={execution}
+                  defaultMs={catalog.defaultCallMs}
+                  locked={locked}
+                  update={setExecution}
+                />
                 <details className="shared-notes">
                   <summary>
                     共享上下文{context ? " · 已设置" : " · 可选"}
@@ -1388,6 +1402,7 @@ function Studio() {
                       <p>请先恢复原运行模式。</p>
                     ) : (
                       <ResumeButton
+                        key={r.id + "-" + r.checkpoint?.attempt}
                         run={r}
                         catalog={catalog}
                         canvas={flow}

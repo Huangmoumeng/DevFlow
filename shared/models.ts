@@ -65,6 +65,7 @@ export const catalogSchema = z
     models: z.array(profileSchema),
     defaultModel: z.string().optional(),
     defaultMaxOutputTokens: tokenLimitSchema.optional(),
+    defaultCallMs: z.number().int().positive().optional(),
   })
   .strict();
 export type Profile = z.infer<typeof profileSchema>;

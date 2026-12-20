@@ -1,7 +1,7 @@
 import { createHash } from "node:crypto";
 import {
   committed,
-  resumedLimit,
+  resumedOutput,
   type CheckpointIndex,
   type Run,
 } from "../shared/flow.ts";
@@ -56,7 +56,7 @@ export function checkpointIndex(run: Run): CheckpointIndex {
               run.flow.steps.some((s) => s.id === e.target && s.maxRevisions),
           )
         : undefined;
-    const override = resumedLimit(run, nodeId, attempt);
+    const override = resumedOutput(run, nodeId, attempt);
     const inputHash = digest([
       snapshotHash,
       nodeId,
@@ -64,7 +64,9 @@ export function checkpointIndex(run: Run): CheckpointIndex {
       incoming.map((e) => [e.source, latest.get(e.source)]),
       latest.get(nodeId),
       feedback && latest.get(feedback.target),
-      ...(override === undefined ? [] : [override]),
+      ...(override === undefined ? [] : [override.maxOutputTokens]),
+      ...(override?.disableThinking ? ["thinking-off"] : []),
+      ...(override?.conciseFrontend ? ["concise-frontend"] : []),
     ]);
     const outputHash = digest(event);
     entries.push({

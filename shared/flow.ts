@@ -2,6 +2,7 @@ import { citationSchema, manifestSchema, reviewSchema } from "./repository.ts";
 import { runMetricsSchema } from "./metrics.ts";
 import { z } from "zod";
 import { tokenLimitSchema } from "./tokens.ts";
+import { executionSettingsSchema } from "./execution.ts";
 import { toolCallSchema, toolReceiptSchema } from "./tools.ts";
 
 export const nodeIdSchema = z.string().regex(/^n[a-z0-9-]{1,50}$/);
@@ -26,6 +27,7 @@ export const branchSchema = z.enum(["pass", "fail"]);
 export const flowSchema = z.object({
   task: z.string().trim().min(1).max(4000),
   context: z.string().max(4000).optional(),
+  execution: executionSettingsSchema.optional(),
   steps: z
     .array(
       z.object({
@@ -190,7 +192,12 @@ export const validFlowSchema = flowSchema.refine((flow) => {
 });
 export const draftSchema = z.object({ flow: validFlowSchema, mode });
 const outputOverrideSchema = z
-  .object({ nodeId: id, maxOutputTokens: tokenLimitSchema })
+  .object({
+    nodeId: id,
+    maxOutputTokens: tokenLimitSchema,
+    disableThinking: z.boolean().optional(),
+    conciseFrontend: z.boolean().optional(),
+  })
   .strict();
 export type OutputOverride = z.infer<typeof outputOverrideSchema>;
 export const resumeSchema = z
@@ -304,14 +311,14 @@ export function failedModelStep(run: Run) {
       step.id === error.nodeId && usesModel(step, run.defaultMode ?? run.mode),
   );
 }
-export function resumedLimit(
+export function resumedOutput(
   run: Run,
   nodeId: string,
   attempt = run.checkpoint?.attempt ?? 1,
 ) {
   return run.checkpoint?.outputOverrides?.findLast(
     (entry) => entry.nodeId === nodeId && entry.attempt <= attempt,
-  )?.maxOutputTokens;
+  );
 }
 export function pendingApproval(run: Run) {
   const last = run.events.at(-1);
@@ -371,28 +378,32 @@ export const example: Flow = {
       id: "n1",
       role: "plan",
       label: "需求分析",
-      prompt: "提炼需求，列出可验证的验收条件和边界情况。",
+      prompt:
+        "根据当前工作流需求和共享约束，归纳用户目标、核心路径和可验证的验收条件。区分必做项、可延后项及待确认假设，合并重复项，不写实现代码。",
       position: { x: 180, y: 0 },
     },
     {
       id: "n2",
       role: "web",
       label: "前端开发",
-      prompt: "基于上游需求，给出 React 组件设计和关键 TypeScript 代码。",
+      prompt:
+        "只负责前端。依据当前需求、上游契约和反馈，按指定技术栈设计页面与交互，未指定时使用 React 和 TypeScript。先覆盖核心路径和异常状态，只展示关键组件及接口调用片段。相似页面复用同一模式，略去脚手架、重复样式和后端实现。列出尚未覆盖的要求。",
       position: { x: 0, y: 175 },
     },
     {
       id: "n3",
       role: "api",
       label: "后端开发",
-      prompt: "设计接口、数据库约束和服务端实现，列出权限规则。",
+      prompt:
+        "只负责后端。依据当前需求和上游契约，按指定技术栈给出接口输入输出、错误处理和适用的权限及数据库约束。用一个关键请求示范服务端实现，其余接口用简表描述，略去脚手架和前端代码。列出尚未覆盖的要求。",
       position: { x: 360, y: 175 },
     },
     {
       id: "n4",
       role: "review",
       label: "交叉审查",
-      prompt: "交叉核对前后端方案，指出接口差异、风险和需要补充的测试。",
+      prompt:
+        "依据当前需求对照上游最新方案，优先核对接口、数据流和异常路径。按影响列出具体冲突、缺漏和验证办法，注明未通过的分支。无需重写代码或复述整份方案。",
       position: { x: 180, y: 350 },
     },
   ],
@@ -436,6 +447,8 @@ export function graphLayers(flow: Flow) {
 }
 
 export function validateGraph(flow: Flow) {
+  if (!executionSettingsSchema.optional().safeParse(flow.execution).success)
+    throw Error("请检查通用要求和超时设置，时长应为范围内的正整数或留空");
   const checks = flow.steps.filter((step) => step.role === "static");
   if (checks.some((step) => step.modelId)) throw Error("静态检查不使用模型");
   if (checks.length > 1) throw Error("最多添加一个静态检查节点");

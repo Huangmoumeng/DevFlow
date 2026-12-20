@@ -12,6 +12,7 @@ import { reviewInstruction } from "../server/repository.ts";
 import { reviewSchema, linesOf } from "../shared/repository.ts";
 import { runSchema, parseFrame, staticStep } from "../shared/flow.ts";
 import { staticInstruction } from "../server/static.ts";
+import { callTimeoutMs, idleTimeoutMs } from "../shared/execution.ts";
 
 const { values: options } = parseArgs({
   options: {
@@ -303,7 +304,13 @@ async function evaluate(url, fixture, arm) {
       ...flow,
       review: { files: fixture.sources, allowModel: true },
     }),
-    signal: AbortSignal.timeout(190000),
+    signal: AbortSignal.timeout(
+      idleTimeoutMs(
+        callTimeoutMs(
+          mode === "live" ? process.env.OPENAI_TIMEOUT_MS : undefined,
+        ),
+      ) + 10000,
+    ),
   });
   assert.equal(response.status, 200);
   const stream = (await response.text())

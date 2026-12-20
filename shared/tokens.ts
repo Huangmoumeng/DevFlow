@@ -3,6 +3,14 @@ import type { Step } from "./flow.ts";
 import type { Catalog } from "./models.ts";
 
 export const tokenLimitSchema = z.number().int().positive();
+// Only expose the provider-specific switch for known Chat Completions IDs.
+export function supportsThinkingSwitch(model?: string) {
+  return (
+    model === "deepseek-flash" ||
+    model === "deepseek-v4-pro" ||
+    model === "deepseek-v4-flash"
+  );
+}
 export function configuredLimit(raw?: string) {
   return tokenLimitSchema
     .optional()

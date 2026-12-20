@@ -53,7 +53,8 @@ export const nodePresets: Record<Role, Preset> = {
   custom: {
     label: "自定义任务",
     description: "自行编写角色提示词",
-    prompt: "根据需求和上游输出，补充可执行的测试用例。",
+    prompt:
+      "按当前需求和节点名称完成指定子任务，优先使用已有上游结论，列出交付物及未解决项。",
   },
 };
 
@@ -88,27 +89,27 @@ function staged(task: string, ...stages: Role[][]): Flow {
 }
 
 export const feedbackFlow: Flow = {
-  task: example.task,
-  context:
+  task:
+    example.task +
     "评论接口使用 content 和 parentId。仅作者或管理员可删除，无权限返回 403。",
+  context:
+    "前后端共用已确认的字段、权限和错误响应约定。未明确的约束标为待确认。",
   steps: [
     {
       ...example.steps[0],
       label: "接口契约",
       format: "artifact",
-      prompt: "将需求和共享约束整理为接口契约，列明字段、权限和验收条件。",
+      prompt:
+        "围绕当前需求整理前后端共用契约。用摘要说明目标，逐项列出关键字段、权限、失败响应和验收条件。标明未决假设，不展开实现代码。",
     },
-    {
-      ...example.steps[1],
-      prompt: "依据接口契约给出 React 组件和请求代码，说明权限失败的处理。",
-    },
+    example.steps[1],
     example.steps[2],
     {
       id: "n4",
       role: "condition",
       label: "联调验收",
       prompt:
-        "核对前后端方案和接口契约。字段、权限和错误处理一致才通过。指出需要修改的节点和具体修正意见。",
+        "以当前需求和接口契约为准，核对前后端字段、权限和错误处理。只有影响需求的遗漏或冲突才退回，指出对应节点和最小修改。不要求提供完整工程或重复已通过的内容。",
       includeAncestors: true,
       maxRevisions: 2,
       position: { x: 180, y: 365 },
@@ -161,29 +162,40 @@ function design(role: "web" | "api") {
   );
   const [plan, , gate, ...outlets] = flow.steps;
   plan.format = "artifact";
+  plan.prompt = web
+    ? "仅提取当前需求中与页面有关的验收点，按用户路径归纳页面、状态、交互和依赖数据。沿用上游契约，区分必要功能和可选增强，不设计后端或输出代码。"
+    : "仅提取当前需求中与服务端有关的验收点，归纳数据、接口、权限和失败场景。沿用已有契约，区分必要功能和可选增强，不设计页面或输出代码。";
   gate.label = web ? "页面验收" : "接口验收";
   gate.prompt = web
-    ? "基于当前需求审核页面功能、加载、空数据、失败重试与键盘交互是否齐全。"
-    : "审核字段、权限、幂等和错误响应能否支持前后端联调。";
+    ? "只按本次页面需求及必做验收点核对方案。按实际场景检查关键状态、错误处理和交互。只退回阻断核心路径的具体问题，不因未列出全部代码或可选增强而退回。"
+    : "只按本次服务端需求及必做验收点核对契约。按实际场景检查字段、权限、幂等和错误响应。只退回影响联调的具体问题，不因未列出全部代码或可选增强而退回。";
   gate.includeAncestors = true;
   gate.maxRevisions = 2;
   for (const step of outlets) {
     step.includeAncestors = true;
     step.position.y += 26;
     const rejected = step === outlets.at(-1);
+    if (step.role === "test")
+      step.prompt =
+        (web ? "仅为本次页面交互和状态变化" : "仅为本次接口契约和异常路径") +
+        "生成高优先级测试清单，写明操作与预期结果。合并重复场景，不展开完整测试工程。";
+    if (!rejected && step.role === "docs")
+      step.prompt =
+        "根据本次通过验收的接口方案生成简短的调用说明，列出参数、返回、错误和一个示例，不重复实现代码。";
     flow.links.find((e) => e.target === step.id)!.branch = rejected
       ? "fail"
       : "pass";
     if (rejected) {
       step.label = "待解决问题";
       step.prompt =
+        (web ? "仅汇总页面验收问题。" : "仅汇总接口验收问题。") +
         "列出最后一轮仍未满足的要求、影响和人工核对方法，不得声称验收通过。";
     }
   }
   return flow;
 }
 const fullStack = humanReview(
-  example.task,
+  feedbackFlow.task,
   "请确认接口字段、权限与错误响应，再启动前后端设计。",
   ["plan"],
   ["approval"],

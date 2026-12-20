@@ -52,7 +52,9 @@ export function ApprovalPanel({
       <details>
         <summary>任务和共享约束</summary>
         <pre>
-          {[run.flow.task, run.flow.context].filter(Boolean).join("\n")}
+          {[run.flow.task, run.flow.context, run.flow.execution?.instructions]
+            .filter(Boolean)
+            .join("\n")}
         </pre>
       </details>
       {inputs.map(({ id, label, event }) =>

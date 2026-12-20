@@ -33,7 +33,7 @@ import {
   pendingApproval,
   canResume,
   failedModelStep,
-  resumedLimit,
+  resumedOutput,
   cancelSchema,
   cursorSchema,
   validateGraph,
@@ -42,6 +42,9 @@ import {
   type RunTerminal,
 } from "../shared/flow.ts";
 import { demoAgent, execute, modelAgent } from "./engine.ts";
+import { supportsThinkingSwitch } from "../shared/tokens.ts";
+import { callTimeoutMs } from "../shared/execution.ts";
+import { executionClock } from "./execution-clock.ts";
 
 export function createApp(env: NodeJS.ProcessEnv = process.env) {
   const folder = resolve(root, env.DEVFLOW_DATA_DIR || ".data");
@@ -356,8 +359,27 @@ export function createApp(env: NodeJS.ProcessEnv = process.env) {
           return res
             .status(400)
             .json({ error: "调整上限时请提供当前执行次数和检查点版本" });
-        if (failedModelStep(run)?.id !== override.nodeId)
+        const failed = failedModelStep(run);
+        if (failed?.id !== override.nodeId)
           return res.status(409).json({ error: "只能调整本次失败的模型节点" });
+        if (override.disableThinking) {
+          const model = failed.modelId
+            ? store.models.all().find((p) => p.id === failed.modelId)?.model
+            : env.OPENAI_MODEL;
+          if (!supportsThinkingSwitch(model))
+            return res
+              .status(400)
+              .json({ error: "当前模型不支持 DeepSeek 思考模式开关" });
+        }
+        if (
+          override.conciseFrontend &&
+          (failed.role !== "web" ||
+            failed.format ||
+            run.checkpoint.files?.length)
+        )
+          return res
+            .status(400)
+            .json({ error: "仅普通前端开发节点可以精简输出" });
       }
       if (decision) {
         const { nodeId, choice, comment } = decision;
@@ -446,9 +468,11 @@ export function createApp(env: NodeJS.ProcessEnv = process.env) {
     const measure = () =>
       summarizeMetrics(metrics, priorMs + performance.now() - began);
     let collecting = true;
-    const timer = setTimeout(
-      () => controller.abort(new DOMException("Run timeout", "TimeoutError")),
-      180000,
+    const callMs = callTimeoutMs(env.OPENAI_TIMEOUT_MS, run.flow.execution);
+    const clock = executionClock(
+      controller,
+      callMs,
+      run.flow.execution?.runMinutes,
     );
     function emit(event: RunEvent) {
       if (!collecting) return;
@@ -458,6 +482,7 @@ export function createApp(env: NodeJS.ProcessEnv = process.env) {
         try {
           // Commit each sibling independently before a done frame or downstream work.
           store.checkpoint(run);
+          if (committed(event)) clock.progress();
         } catch {
           run.events.pop();
           throw new ExecutionFailure("checkpoint_failed", event.id);
@@ -474,7 +499,13 @@ export function createApp(env: NodeJS.ProcessEnv = process.env) {
         run.flow,
         (step, ...args) => {
           if (!usesModel(step, mode)) return local(step, ...args);
-          const key = step.modelId ?? "env";
+          const override = resumedOutput(run, step.id);
+          // A retry can use different generation options than a sibling on the same model.
+          const key = JSON.stringify([
+            step.modelId,
+            override?.disableThinking,
+            override?.conciseFrontend,
+          ]);
           let agent = agents.get(key);
           if (!agent) {
             const config = step.modelId
@@ -482,12 +513,16 @@ export function createApp(env: NodeJS.ProcessEnv = process.env) {
               : env;
             if (!config)
               throw new ExecutionFailure("execution_failed", step.id);
-            agent = modelAgent(config, repository, staticId);
+            agent = modelAgent(config, repository, staticId, {
+              ...run.flow.execution,
+              ...override,
+            });
             agents.set(key, agent);
           }
-          const override = resumedLimit(run, step.id);
           return agent(
-            override ? { ...step, maxOutputTokens: override } : step,
+            override
+              ? { ...step, maxOutputTokens: override.maxOutputTokens }
+              : step,
             ...args,
           );
         },
@@ -499,7 +534,9 @@ export function createApp(env: NodeJS.ProcessEnv = process.env) {
         run.events.slice(0, offset),
       );
     } catch (error) {
-      const failure = classifyFailure(error, controller.signal);
+      const failure = clock.cause
+        ? new ExecutionFailure(clock.cause)
+        : classifyFailure(error, controller.signal);
       // A graph-wide cancellation may arrive before the node promise rejects.
       const pending = run.events
         .slice(offset)
@@ -523,7 +560,7 @@ export function createApp(env: NodeJS.ProcessEnv = process.env) {
         const label = run.flow.steps.find((s) => s.id === nodeId)?.label;
         if (metric?.maxOutputTokens) {
           const usage = metric.usage
-            ? `已输出 ${metric.usage.output} Token`
+            ? `已输出 ${metric.usage.output} Token${metric.reasoningTokens === undefined ? "" : "（其中推理 " + metric.reasoningTokens + "）"}`
             : "服务商未报告输出用量";
           executionError = `「${label}」触发输出长度上限，${usage}，本次请求上限 ${metric.maxOutputTokens} Token。可在历史中调整上限后续跑。`;
         }
@@ -544,7 +581,7 @@ export function createApp(env: NodeJS.ProcessEnv = process.env) {
       emit({ type: "error", code: failure.code, nodeId, text: executionError });
     } finally {
       collecting = false;
-      clearTimeout(timer);
+      clock.stop();
     }
     run.metrics = measure();
     if (run.events.at(-1)?.type === "finish" && run.checkpoint)

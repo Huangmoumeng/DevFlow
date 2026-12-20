@@ -17,6 +17,7 @@ import {
 } from "../shared/models.ts";
 import type { Flow } from "../shared/flow.ts";
 import { configuredLimit } from "../shared/tokens.ts";
+import { callTimeoutMs, validCallTimeout } from "../shared/execution.ts";
 
 export function modelStore(db: DatabaseSync, folder: string) {
   db.exec(
@@ -98,8 +99,10 @@ export function modelsRouter(
   busy: () => boolean,
 ) {
   const router = Router();
+  const callMs = callTimeoutMs(env.OPENAI_TIMEOUT_MS);
   const catalog = () => ({
     models: models.all(),
+    defaultCallMs: validCallTimeout(callMs) ? callMs : undefined,
     defaultMaxOutputTokens: env.OPENAI_API_KEY?.trim()
       ? configuredLimit(env.OPENAI_MAX_OUTPUT_TOKENS).data
       : undefined,
@@ -116,12 +119,9 @@ export function modelsRouter(
   router.post("/", (req, res) => {
     const input = createModelSchema.safeParse(req.body);
     if (!input.success)
-      return res
-        .status(400)
-        .json({
-          error:
-            "请检查模型名称、模型 ID、接口地址、密钥、最大输出 Token 和单价",
-        });
+      return res.status(400).json({
+        error: "请检查模型名称、模型 ID、接口地址、密钥、最大输出 Token 和单价",
+      });
     const { apiKey, ...values } = input.data;
     if (models.all().some((p) => p.name === values.name))
       return res.status(409).json({ error: "该显示名称已使用" });

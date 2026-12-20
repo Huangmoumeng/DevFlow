@@ -284,13 +284,13 @@ try {
   page.once("dialog", (d) => d.accept());
   await page.getByLabel("恢复示例").click();
   assert.equal(await page.locator(".card").count(), 4);
-  await page.getByLabel("工作流需求").fill("验证审批工作流");
+  await page.getByLabel("工作流需求", { exact: true }).fill("验证审批工作流");
   await page.getByText("保存", { exact: true }).click();
   await page.getByText("工作流已保存").waitFor();
   await page.reload();
   await page.getByText("演示模式").waitFor();
   assert.equal(
-    await page.getByLabel("工作流需求").inputValue(),
+    await page.getByLabel("工作流需求", { exact: true }).inputValue(),
     "验证审批工作流",
   );
   await page.getByText("运行工作流", { exact: true }).click();
@@ -428,7 +428,7 @@ try {
   await page.getByRole("button", { name: "取消运行" }).click();
   await page.getByText("运行已取消", { exact: true }).waitFor();
   await page.getByText("配置", { exact: true }).click();
-  await page.getByLabel("工作流需求").fill("保留未保存的修改");
+  await page.getByLabel("工作流需求", { exact: true }).fill("保留未保存的修改");
   await page.getByText("历史", { exact: true }).click();
   await page.locator("article > details > summary").first().click();
   await page.getByText(/复用 1 \/ 4 个节点/).waitFor();
@@ -438,7 +438,7 @@ try {
   assert.equal(await page.locator(".card.done").count(), 0);
   await page.getByText("配置", { exact: true }).click();
   assert.equal(
-    await page.getByLabel("工作流需求").inputValue(),
+    await page.getByLabel("工作流需求", { exact: true }).inputValue(),
     "保留未保存的修改",
   );
   const repo = join(dir, "sample");
@@ -542,7 +542,7 @@ try {
   await page.getByRole("checkbox", { name: "cart.ts" }).click();
   await page.getByText("预览 · cart.ts").waitFor();
   await page
-    .getByLabel("工作流需求")
+    .getByLabel("工作流需求", { exact: true })
     .fill("检查购物车小计计算，去掉调试日志。");
   await page.getByText("运行审查 (1)").click();
   await page.getByText("运行完成 · 结果已存入历史").waitFor();
@@ -592,6 +592,12 @@ try {
   await openTemplates();
   page.once("dialog", (d) => d.accept());
   await shelf.getByLabel("使用全栈联调与反馈").click();
+  await page.locator(".execution-panel summary").click();
+  await page.getByLabel("工作流统一要求").fill("本轮只做评论");
+  await page.getByText("追加「精简交付」要求").click();
+  await page.getByLabel("单次模型调用（秒）").fill("240");
+  await page.getByLabel("总时限（分钟）").fill("20");
+  await page.locator(".execution-panel summary").click();
   await page.locator(".shared-notes summary").click();
   await page
     .getByLabel("共享上下文", { exact: true })
@@ -600,6 +606,12 @@ try {
   await page.getByText("工作流已保存").waitFor();
   await page.reload();
   await page.locator(".card.gate strong").click();
+  assert.match(
+    await page.getByLabel("工作流统一要求").inputValue(),
+    /本轮只做评论\n先完成/,
+  );
+  assert.equal(await page.getByLabel("单次模型调用（秒）").inputValue(), "240");
+  assert.equal(await page.getByLabel("总时限（分钟）").inputValue(), "20");
   assert.equal(
     await page.getByLabel("共享上下文", { exact: true }).inputValue(),
     "评论统一用 content",
@@ -679,11 +691,16 @@ try {
   await page.locator("aside pre").filter({ hasText: '"sum":42' }).waitFor();
   // Exercise the real browser -> API -> local provider path. No real credentials.
   const limits = [];
+  const options = [];
   const provider = createServer(async (req, res) => {
     let data = "";
     for await (const chunk of req) data += chunk;
     const request = JSON.parse(data);
     limits.push(request.max_tokens ?? request.max_completion_tokens);
+    options.push([
+      request.thinking?.type,
+      request.messages[0].content.includes("最小前端示例"),
+    ]);
     const failed = limits.length === 1;
     res.setHeader("Content-Type", "application/json");
     res.end(
@@ -705,6 +722,7 @@ try {
         usage: {
           prompt_tokens: 120,
           completion_tokens: failed ? 1600 : 2200,
+          completion_tokens_details: { reasoning_tokens: failed ? 1100 : 0 },
           total_tokens: failed ? 1720 : 2320,
         },
       }),
@@ -717,7 +735,7 @@ try {
     await page.getByLabel("恢复示例").click();
     await page.getByLabel("前端开发的模型").selectOption("add");
     await settings.getByLabel("显示名称").fill("输出测试");
-    await settings.getByLabel("模型 ID").fill("local");
+    await settings.getByLabel("模型 ID").fill("deepseek-flash");
     await settings
       .getByLabel(/接口地址/)
       .fill("http://127.0.0.1:" + provider.address().port + "/v1");
@@ -731,7 +749,7 @@ try {
     await page.getByText("运行工作流", { exact: true }).click();
     await page
       .locator("aside")
-      .getByText(/已输出 1600 Token/)
+      .getByText(/已输出 1600 Token.*其中推理 1100/)
       .waitFor();
     await page.getByText("历史", { exact: true }).click();
     await page.locator("article > details > summary").first().click();
@@ -739,9 +757,15 @@ try {
     const output = retry.getByLabel("续跑最大输出 Token");
     assert.equal(await output.getAttribute("placeholder"), "1600");
     await output.fill("8192");
+    await retry.getByLabel("关闭此节点的 DeepSeek 思考模式").check();
+    await retry.getByLabel("精简前端输出").check();
     await retry.getByRole("button", { name: "从检查点继续" }).click();
     await page.getByText("续跑完成 · 已更新原记录").waitFor();
     assert.deepEqual(limits, [1600, 8192]);
+    assert.deepEqual(options, [
+      [undefined, false],
+      ["disabled", true],
+    ]);
     await page.getByText("配置", { exact: true }).click();
     assert.equal(await nodeLimit.inputValue(), "1600");
   } finally {

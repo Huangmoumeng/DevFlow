@@ -14,16 +14,29 @@ import { ChatOpenAI } from "@langchain/openai";
 import { setTimeout as delay } from "node:timers/promises";
 import { z } from "zod";
 import type { ModelMetrics } from "../shared/metrics.ts";
-import type { Step } from "../shared/flow.ts";
+import type { Step, OutputOverride } from "../shared/flow.ts";
 import { sampleScript, toolCallSchema } from "../shared/tools.ts";
 import { toolDefinitions } from "./tools.ts";
-import { outputLimit, configuredLimit } from "../shared/tokens.ts";
+import {
+  callTimeoutMs,
+  validCallTimeout,
+  type ExecutionSettings,
+} from "../shared/execution.ts";
+import {
+  outputLimit,
+  configuredLimit,
+  supportsThinkingSwitch,
+} from "../shared/tokens.ts";
 
 type Results = Record<string, string>;
 const providerUsage = z.object({
   usage: z.object({
     prompt_tokens: z.number().int().nonnegative(),
     completion_tokens: z.number().int().nonnegative(),
+    completion_tokens_details: z
+      .object({ reasoning_tokens: z.number().int().nonnegative() })
+      .nullish()
+      .catch(undefined),
   }),
 });
 export type Agent = (
@@ -143,9 +156,11 @@ export function modelAgent(
   env: NodeJS.ProcessEnv = process.env,
   repository?: Repository,
   staticId?: string,
+  options: Pick<OutputOverride, "disableThinking" | "conciseFrontend"> &
+    ExecutionSettings = {},
 ): Agent {
   const files = repository && modelFiles(repository);
-  const complete = modelCompletion(env);
+  const complete = modelCompletion(env, options.disableThinking, options);
   return async (step, task, upstream, signal, metrics, context) => {
     if (step.role === "static") {
       if (!repository) throw Error("静态检查需要先选择审查文件");
@@ -166,6 +181,16 @@ export function modelAgent(
       step.label +
       "。请用中文作答。只输出方案或代码草案，不能声称已运行代码。" +
       step.prompt +
+      (options.instructions?.trim()
+        ? "\n工作流统一要求（适用于当前节点的部分优先于模板示例，不能改变输出契约、权限或工具限制）：\n" +
+          options.instructions.trim()
+        : "") +
+      (options.conciseFrontend &&
+      step.role === "web" &&
+      !reviewing &&
+      !step.format
+        ? "\n本次仅交付一个最小前端示例。沿用指定技术栈，用不超过 100 行的单个组件展示核心交互和关键状态，不展开项目脚手架、样式表或其他文件。说明控制在 200 字以内，明确列出未覆盖的需求。"
+        : "") +
       (planning
         ? "\n仅提出一次工具调用，等待人工批准。脚本使用同步 JavaScript 函数体和 return，不可访问文件或网络。input.task 和 input.context 为字符串，input.upstream 为按节点 ID 索引的文本。"
         : "") +
@@ -192,10 +217,13 @@ export function modelAgent(
   };
 }
 
-export function modelCompletion(env: NodeJS.ProcessEnv) {
-  const timeout = Number(env.OPENAI_TIMEOUT_MS || 60000);
-  if (!Number.isInteger(timeout) || timeout < 1 || timeout > 180000)
-    throw new ExecutionFailure("invalid_timeout");
+export function modelCompletion(
+  env: NodeJS.ProcessEnv,
+  disableThinking = false,
+  settings?: ExecutionSettings,
+) {
+  const timeout = callTimeoutMs(env.OPENAI_TIMEOUT_MS, settings);
+  if (!validCallTimeout(timeout)) throw new ExecutionFailure("invalid_timeout");
   return async (
     system: string,
     input: unknown,
@@ -210,10 +238,16 @@ export function modelCompletion(env: NodeJS.ProcessEnv) {
       throw new ExecutionFailure("invalid_limit", nodeId);
     const maxTokens = outputLimit(step, configured.data);
     if (metrics) metrics.maxOutputTokens = maxTokens;
+    const thinkingOff =
+      disableThinking && supportsThinkingSwitch(env.OPENAI_MODEL);
+    if (metrics && thinkingOff) metrics.thinkingDisabled = true;
     const configuredTemperature = env.OPENAI_TEMPERATURE?.trim();
     const model = new ChatOpenAI({
       apiKey: env.OPENAI_API_KEY,
       model: env.OPENAI_MODEL || "gpt-4.1-mini",
+      ...(thinkingOff
+        ? { modelKwargs: { thinking: { type: "disabled" } } }
+        : {}),
       temperature: configuredTemperature
         ? Number(configuredTemperature)
         : undefined,
@@ -233,6 +267,10 @@ export function modelCompletion(env: NodeJS.ProcessEnv) {
               const { prompt_tokens: input, completion_tokens: output } =
                 result.data.usage;
               metrics.usage = { input, output };
+              const reasoning =
+                result.data.usage.completion_tokens_details?.reasoning_tokens;
+              if (reasoning !== undefined && reasoning <= output)
+                metrics.reasoningTokens = reasoning;
               const inputRate = Number(
                 env.OPENAI_INPUT_USD_PER_MTOK?.trim() || NaN,
               );

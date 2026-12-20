@@ -3,7 +3,7 @@ import { Play } from "lucide-react";
 import type { Catalog } from "../shared/models";
 import {
   failedModelStep,
-  resumedLimit,
+  resumedOutput,
   type Run,
   type Step,
   type Flow,
@@ -14,6 +14,7 @@ import {
   outputLimit,
   roleLimit,
   tokenLimitSchema,
+  supportsThinkingSwitch,
 } from "../shared/tokens";
 
 export function NodeLimit({
@@ -86,9 +87,26 @@ export function ResumeButton({
   const metric = run.metrics?.nodes.findLast(
     (n) => n.nodeId === step?.id && n.outcome === "error",
   );
-  const previous = resumedLimit(run, step?.id ?? "");
+  const previous = resumedOutput(run, step?.id ?? "");
+  const model = step?.modelId
+    ? catalog.models.find((p) => p.id === step.modelId)?.model
+    : catalog.defaultModel;
+  const canDisable = supportsThinkingSwitch(model);
+  const canShorten =
+    step?.role === "web" && !step.format && !run.checkpoint?.files?.length;
+  const [disableThinking, toggleThinking] = useState(
+    !!previous?.disableThinking && canDisable,
+  );
+  const [conciseFrontend, toggleConcise] = useState(
+    !!previous?.conciseFrontend && canShorten,
+  );
+  const changed =
+    disableThinking !== !!previous?.disableThinking ||
+    conciseFrontend !== !!previous?.conciseFrontend;
   const effective =
-    step && (previous ?? outputLimit(step, catalogLimit(step, catalog)));
+    step &&
+    (previous?.maxOutputTokens ??
+      outputLimit(step, catalogLimit(step, catalog)));
   const edited =
     step &&
     canvas.steps.find(
@@ -107,8 +125,13 @@ export function ResumeButton({
         e.preventDefault();
         if (!invalid && !locked)
           submit(
-            step && parsed.success
-              ? { nodeId: step.id, maxOutputTokens: parsed.data }
+            step && effective && (parsed.success || changed)
+              ? {
+                  nodeId: step.id,
+                  maxOutputTokens: parsed.data ?? effective,
+                  ...(disableThinking ? { disableThinking } : {}),
+                  ...(conciseFrontend ? { conciseFrontend } : {}),
+                }
               : undefined,
           );
       }}
@@ -136,6 +159,37 @@ export function ResumeButton({
               onChange={(e) => setValue(e.target.value)}
             />
           </label>
+          {canDisable && (
+            <>
+              <label className="retry-toggle">
+                <input
+                  type="checkbox"
+                  checked={disableThinking}
+                  onChange={(e) => toggleThinking(e.target.checked)}
+                  disabled={locked}
+                />
+                关闭此节点的 DeepSeek 思考模式
+              </label>
+              <p>减少推理开销，复杂任务的回答质量可能变化。</p>
+            </>
+          )}
+          {canShorten && (
+            <>
+              <label className="retry-toggle">
+                <input
+                  type="checkbox"
+                  checked={conciseFrontend}
+                  onChange={(e) => toggleConcise(e.target.checked)}
+                  disabled={locked}
+                />
+                精简前端输出
+              </label>
+              <p>
+                要求模型只生成一个核心组件，代码控制在 100
+                行内，列出未覆盖的需求。
+              </p>
+            </>
+          )}
           {edited !== undefined &&
             tokenLimitSchema.safeParse(edited).success &&
             edited !== effective && (
@@ -152,7 +206,7 @@ export function ResumeButton({
           ) : (
             <p>
               留空使用 {effective}{" "}
-              Token。填写后仅覆盖本次运行中该节点的后续调用，不修改模型或画布。请确认模型支持所填上限。
+              Token。以上设置仅影响本次运行中该节点的后续调用，不修改模型或画布。
             </p>
           )}
         </>

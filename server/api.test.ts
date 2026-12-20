@@ -567,20 +567,30 @@ test("round checkpoints survive restart and SSE replays the decision, latest art
   assert.equal(calls.length, 8);
 });
 
+// Windows can allocate low ephemeral ports that fetch refuses to use.
+// Ask the OS for a new listener before handing such a URL to a test.
+const blockedTestPorts = new Set([
+  1719, 1720, 1723, 2049, 3659, 4045, 4190, 5060, 5061, 6000, 6566, 6665, 6666,
+  6667, 6668, 6669, 6679, 6697, 10080,
+]);
 async function listen(handler: RequestListener) {
   const server = createServer(handler);
-  server.listen(0, "127.0.0.1");
-  await once(server, "listening");
-  const address = server.address();
-  assert.ok(address && typeof address !== "string");
-  const url = "http://127.0.0.1:" + address.port;
   async function stop() {
     const closed = once(server, "close");
     server.close();
     server.closeAllConnections();
     await closed;
   }
-  return { url, stop };
+  for (let i = 0; i < 10; i++) {
+    server.listen(0, "127.0.0.1");
+    await once(server, "listening");
+    const address = server.address();
+    assert.ok(address && typeof address !== "string");
+    if (!blockedTestPorts.has(address.port))
+      return { url: "http://127.0.0.1:" + address.port, stop };
+    await stop();
+  }
+  throw Error("Could not allocate a local test port");
 }
 
 async function setup(
@@ -720,6 +730,56 @@ function reply(
   );
 }
 
+test("workflow settings persist and apply to every model role, overriding the server timeout", async (t) => {
+  const prompts: string[] = [];
+  const api = await setup(
+    t,
+    async (req, res) => {
+      let body = "";
+      for await (const chunk of req) body += chunk;
+      prompts.push(JSON.parse(body).messages[0].content);
+      await new Promise((resolve) => setTimeout(resolve, 75));
+      reply(res);
+    },
+    20,
+  );
+  const execution = {
+    callSeconds: 240,
+    runMinutes: 20,
+    instructions: "使用 Vue 3，本轮只做登录",
+  };
+  const job = {
+    task: "用户登录",
+    execution,
+    steps: example.steps.slice(0, 2),
+    links: example.links.slice(0, 1),
+  };
+  for (const invalid of [
+    { callSeconds: 0 },
+    { callSeconds: 1801 },
+    { runMinutes: 0 },
+    { runMinutes: 1441 },
+    { runMinutes: 1.1 },
+    { instructions: "x".repeat(2001) },
+    { other: true },
+  ]) {
+    assert.equal(
+      (await api.request("flow", "PUT", { ...job, execution: invalid })).status,
+      400,
+    );
+  }
+  assert.equal((await api.request("flow", "PUT", job)).status, 200);
+  await api.restart();
+  assert.deepEqual((await api.draft()).flow, job);
+  await savedEvents(await api.request("runs", "POST", job));
+  assert.equal(prompts.length, 2);
+  for (const [i, prompt] of prompts.entries()) {
+    assert.ok(prompt.includes(execution.instructions));
+    assert.ok(prompt.includes(job.steps[i].prompt));
+  }
+  assert.deepEqual((await api.history())[0].flow.execution, execution);
+});
+
 test("output limits use role defaults, environment and per-node overrides on the same model", async (t) => {
   const sent: number[] = [];
   const handler: RequestListener = async (req, res) => {
@@ -770,12 +830,17 @@ test("output limits use role defaults, environment and per-node overrides on the
 test("a resumed output budget applies only to the failed node, survives restart and keeps earlier hashes", async (t) => {
   const logs = captureFailures(t);
   const limits: number[] = [];
+  const settings: unknown[] = [];
   const endpoint = await listen(async (req, res) => {
     let body = "";
     for await (const chunk of req) body += chunk;
     const data = JSON.parse(body);
     const limit = data.max_tokens ?? data.max_completion_tokens;
     limits.push(limit);
+    settings.push([
+      data.thinking?.type,
+      data.messages[0].content.includes("最小前端示例"),
+    ]);
     if (limits.length === 2 || limits.length === 3)
       return reply(res, "private fragment", "length", limit);
     reply(res, "result", "stop", 42);
@@ -785,7 +850,7 @@ test("a resumed output budget applies only to the failed node, survives restart 
   const name = "test";
   const created = await api.request("models", "POST", {
     name,
-    model: "local",
+    model: "deepseek-flash",
     apiKey: "fixture-only",
     baseUrl: endpoint.url + "/v1",
     maxOutputTokens: 3000,
@@ -833,7 +898,15 @@ test("a resumed output budget applies only to the failed node, survives restart 
   );
   await assertApiError(await api.request(route, "POST", limit(6000)), 400);
   const second = await readRun(
-    await api.request(route, "POST", { ...params, ...limit(6000) }),
+    await api.request(route, "POST", {
+      ...params,
+      outputOverride: {
+        nodeId: "n2",
+        maxOutputTokens: 6000,
+        disableThinking: true,
+        conciseFrontend: true,
+      },
+    }),
   );
   assert.equal(second.terminal.type, "failed");
   await assertApiError(
@@ -854,6 +927,13 @@ test("a resumed output budget applies only to the failed node, survives restart 
   );
   assert.ok(!done.some((e) => e.id === "n1"));
   assert.deepEqual(limits, [3000, 1600, 6000, 6000, 4600]);
+  assert.deepEqual(settings, [
+    [undefined, false],
+    [undefined, false],
+    ["disabled", true],
+    ["disabled", true],
+    [undefined, false],
+  ]);
   const [final] = await api.history();
   assert.equal(final.id, first.id);
   assert.deepEqual(final.flow, first.flow);
