@@ -4,6 +4,7 @@ import {
   maxCallSeconds,
   maxRunMinutes,
   maxParts,
+  maxRepairs,
   type ExecutionSettings,
 } from "../shared/execution";
 
@@ -105,11 +106,57 @@ export function ExecutionPanel({
                   eligible +
                   " 个适用节点。每个节点每轮先规划一次，再逐项调用，最多 " +
                   (1 + splitLimit) +
-                  " 次，可能增加费用。已保存的子任务可以续用。"
+                  " 次（不含格式修复和重试），可能增加费用。已保存的子任务可以续用。"
                 : "当前没有适用节点。请给普通前端或后端节点选择模型。结构化输出和文件审查不拆分。"}
             </p>
           </>
         )}
+      </div>
+      <div className="split-settings">
+        <strong>结构化输出</strong>
+        <label>
+          格式错误自动修复
+          <select
+            disabled={locked}
+            value={value.repairLimit ?? maxRepairs}
+            onChange={(e) => change({ repairLimit: Number(e.target.value) })}
+          >
+            <option value={0}>不修复</option>
+            <option value={1}>最多 1 次</option>
+            <option value={2}>最多 2 次（默认）</option>
+          </select>
+        </label>
+        <p>
+          校验未通过时，将错误和上次输出片段发回同一模型，额外调用可能产生费用。
+        </p>
+        <label className="split-toggle">
+          <input
+            type="checkbox"
+            disabled={locked}
+            checked={!!value.promptOnly}
+            onChange={(e) =>
+              change({ promptOnly: e.target.checked || undefined })
+            }
+          />
+          仅用提示词约束 JSON
+        </label>
+        <p>
+          默认优先请求 JSON Schema。模型接口不兼容时可勾选，服务端仍会校验。
+        </p>
+        <label className="split-toggle">
+          <input
+            type="checkbox"
+            disabled={locked}
+            checked={!!value.allowTextFallback}
+            onChange={(e) =>
+              change({ allowTextFallback: e.target.checked || undefined })
+            }
+          />
+          允许普通方案降级为文本
+        </label>
+        <p>
+          开启后，摘要和要点校验失败时会保存最后一次正文并传给下游。条件、拆分计划、工具和仓库审查始终严格校验。
+        </p>
       </div>
       <div className="time-fields">
         <label>

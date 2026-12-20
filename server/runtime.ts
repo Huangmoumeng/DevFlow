@@ -2,8 +2,6 @@ import { Annotation, END, START, StateGraph } from "@langchain/langgraph";
 import {
   validateGraph,
   splitRole,
-  decisionSchema,
-  artifactSchema,
   committed,
   type Flow,
   type Step,
@@ -18,7 +16,10 @@ import { toolCallSchema } from "../shared/tools.ts";
 import { invokeTool } from "./tools.ts";
 import { executeSplit, type SplitContext } from "./split.ts";
 
+import { generateStructured } from "./structured.ts";
+
 export type AgentContext = {
+  repair?: { issue: string; previous: string };
   split?: SplitContext;
   shared?: string;
   ancestors?: Record<
@@ -38,50 +39,15 @@ const state = Annotation.Root({
   }),
 });
 
-// Validate the entire response before publishing or acting on a model decision.
-function structured(
-  step: Step,
-  text: string,
-  context: AgentContext,
-  metrics: ModelMetrics,
-) {
-  if (step.role === "toolPlan") {
-    metrics.jsonCompliant = false;
-    try {
-      const call = toolCallSchema.parse(JSON.parse(text));
-      metrics.jsonCompliant = true;
-      return { call, text: JSON.stringify(call, null, 2) };
-    } catch {
-      throw new ExecutionFailure("invalid_tool", step.id);
-    }
-  }
-  if (step.role !== "condition" && !step.format) return {};
+function toolOutput(step: Step, text: string, metrics: ModelMetrics) {
+  if (step.role !== "toolPlan") return {};
   metrics.jsonCompliant = false;
   try {
-    const value: unknown = JSON.parse(
-      text.trim().replace(/^```(?:json)?\s*([\s\S]*?)\s*```$/i, "$1"),
-    );
-    if (step.role !== "condition") {
-      const artifact = artifactSchema.parse(value);
-      metrics.jsonCompliant = true;
-      return { artifact, text: JSON.stringify(artifact) };
-    }
-    const decision = decisionSchema.parse(value);
-    const targets = decision.targets ?? [];
-    if (
-      new Set(targets).size !== targets.length ||
-      targets.some((id) => !Object.hasOwn(context.candidates ?? {}, id))
-    )
-      throw Error();
+    const call = toolCallSchema.parse(JSON.parse(text));
     metrics.jsonCompliant = true;
-    const branch = decision.passed
-      ? ("pass" as const)
-      : context.round > (step.maxRevisions ?? 0)
-        ? ("fail" as const)
-        : undefined;
-    return { decision, branch, text: JSON.stringify(decision) };
+    return { call, text: JSON.stringify(call, null, 2) };
   } catch {
-    throw new ExecutionFailure("invalid_output", step.id);
+    throw new ExecutionFailure("invalid_tool", step.id);
   }
 }
 
@@ -108,7 +74,7 @@ export async function execute(
   signal: AbortSignal,
   onMetric?: (metric: NodeMetric) => void,
   history: readonly RunEvent[] = [],
-  canSplit: (step: Step) => boolean = () => false,
+  modelWork: (step: Step) => boolean = () => false,
 ) {
   const parents = validateGraph(flow);
   let waiting: Step | undefined;
@@ -188,19 +154,62 @@ export async function execute(
     };
     emit({ type: "start", ...identity });
     const limit = flow.execution?.splitLimit;
-    if (limit && splitRole(step) && canSplit(step))
+    if (limit && splitRole(step) && modelWork(step))
       return executeSplit({
         step,
         task: flow.task,
         upstream,
         context,
         limit,
+        settings: flow.execution ?? {},
         agent,
         history,
         signal,
         emit,
         onMetric,
       });
+    if (step.format || step.role === "condition") {
+      const output = await generateStructured({
+        step,
+        task: flow.task,
+        upstream,
+        context,
+        agent,
+        signal,
+        emit,
+        onMetric,
+        settings: modelWork(step) ? (flow.execution ?? {}) : { repairLimit: 0 },
+      });
+      signal.throwIfAborted();
+      const done = { type: "done" as const, ...identity };
+      let event: RunEvent;
+      if (output.kind === "decision") {
+        const decision = output.decision;
+        const branch = decision.passed
+          ? "pass"
+          : round > (step.maxRevisions ?? 0)
+            ? "fail"
+            : undefined;
+        event = {
+          ...done,
+          decision,
+          branch,
+          text: JSON.stringify(decision),
+          extracted: output.extracted,
+        };
+      } else if (output.kind === "artifact") {
+        event = {
+          ...done,
+          artifact: output.artifact,
+          text: JSON.stringify(output.artifact),
+          extracted: output.extracted,
+        };
+      } else if (output.kind === "text") {
+        event = { ...done, textFallback: true, text: output.text };
+      } else throw new ExecutionFailure("invalid_output", step.id);
+      emit(event);
+      return event;
+    }
     const began = performance.now();
     const measured: ModelMetrics = { requests: 0 };
     let event: RunEvent;
@@ -217,7 +226,7 @@ export async function execute(
         type: "done",
         ...identity,
         ...result,
-        ...structured(step, result.text, context, measured),
+        ...toolOutput(step, result.text, measured),
       };
     } catch (error) {
       onMetric?.({

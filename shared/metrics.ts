@@ -7,6 +7,11 @@ export const nodeMetricSchema = z.object({
   nodeId: z.string(),
   splitStage: z.enum(["plan", "part"]).optional(),
   partNumber: z.number().int().positive().optional(),
+  repair: z.number().int().min(1).max(2).optional(),
+  formatMode: z.enum(["schema", "prompt", "unsupported"]).optional(),
+  formatIssue: z.string().max(300).optional(),
+  extracted: z.boolean().optional(),
+  textFallback: z.boolean().optional(),
   round: z.number().int().min(1).max(4).optional(),
   model: z.string().optional(),
   maxOutputTokens: tokenLimitSchema.optional(),
@@ -55,7 +60,7 @@ export function summarizeMetrics(
     measuredResponses: nodes.filter((node) => node.usage).length,
     requests: nodes.reduce((sum, node) => sum + node.requests, 0),
     retries: nodes.reduce(
-      (sum, node) => sum + Math.max(0, node.requests - 1),
+      (sum, node) => sum + Math.max(0, node.requests - (node.repair ? 0 : 1)),
       0,
     ),
     estimatedUsd: priced.length

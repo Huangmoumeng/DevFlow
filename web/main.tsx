@@ -702,7 +702,10 @@ function Studio() {
           item.split?.phase === "part",
       ).length;
       return (
-        <details key={step.id} open={e?.type === "done" || !!plan}>
+        <details
+          key={step.id}
+          open={e?.type === "done" || !!plan || e?.type === "repair"}
+        >
           <summary>
             {step.label}
             <small>
@@ -711,6 +714,9 @@ function Studio() {
                 : statusLabels[status]}
               {plan?.phase === "plan" &&
                 " · 子任务 " + parts + "/" + plan.plan.tasks.length}
+              {e?.type === "repair" &&
+                running &&
+                " · 正在修复格式（第 " + e.repair + " 次）"}
             </small>
             {modelRole(step) && (
               <small className="result-model">
@@ -728,7 +734,7 @@ function Studio() {
             .filter((n) => n.nodeId === step.id && n.maxOutputTokens)
             .map((n, i) => (
               <small key={i}>
-                第 {i + 1} 次调用 ·{" "}
+                第 {i + 1} 次调用 · {n.repair && "格式修复 " + n.repair + " · "}
                 {n.splitStage === "plan"
                   ? "制定计划 · "
                   : n.partNumber
@@ -740,6 +746,11 @@ function Studio() {
                 {n.reasoningTokens !== undefined &&
                   " · 其中推理 " + n.reasoningTokens}
                 {n.thinkingDisabled && " · 已请求关闭思考"}
+                {n.formatMode === "schema" && " · 已请求 JSON Schema"}
+                {n.formatMode === "unsupported" &&
+                  " · 接口不支持 Schema，已用提示词"}
+                {n.formatMode === "prompt" && " · 提示词约束"}
+                {n.formatIssue && " · " + n.formatIssue}
               </small>
             ))}
           {e?.receipt && (
@@ -1278,6 +1289,11 @@ function Studio() {
                 {rejected(events) && (
                   <p className="verdict fail">
                     存在未通过的验收，请查看分支结果。
+                  </p>
+                )}
+                {events.some((e) => e.textFallback) && (
+                  <p className="verdict">
+                    有节点已降级为文本，请核对原文及下游结论。
                   </p>
                 )}
                 {waiting && (

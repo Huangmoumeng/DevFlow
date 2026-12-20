@@ -1,10 +1,11 @@
-import { planSchema, type Plan } from "../shared/execution.ts";
+import { type ExecutionSettings, type Plan } from "../shared/execution.ts";
 import type { RunEvent, Step } from "../shared/flow.ts";
 import type { ModelMetrics, NodeMetric } from "../shared/metrics.ts";
 import type { Agent } from "./engine.ts";
 import type { AgentContext } from "./runtime.ts";
 import { classifyFailure, ExecutionFailure } from "./failures.ts";
 
+import { generateStructured } from "./structured.ts";
 export type SplitContext =
   | { phase: "plan"; limit: number }
   | { phase: "part"; tasks: Plan["tasks"]; index: number; completed: string[] };
@@ -24,27 +25,6 @@ export function splitInstruction(split?: SplitContext) {
   );
 }
 
-function parsePlan(
-  text: string,
-  limit: number,
-  metrics: ModelMetrics,
-  id: string,
-) {
-  metrics.jsonCompliant = false;
-  try {
-    const plan = planSchema.parse(
-      JSON.parse(
-        text.trim().replace(/^```(?:json)?\s*([\s\S]*?)\s*```$/i, "$1"),
-      ),
-    );
-    if (plan.tasks.length > limit) throw Error();
-    metrics.jsonCompliant = true;
-    return plan;
-  } catch {
-    throw new ExecutionFailure("invalid_plan", id);
-  }
-}
-
 // The full text lives in the split event. Avoid copying long code blocks into
 // each sibling, condition, revision and descendant prompt.
 function brief(text: string) {
@@ -59,6 +39,7 @@ export async function executeSplit({
   upstream,
   context,
   limit,
+  settings,
   agent,
   history,
   signal,
@@ -70,6 +51,7 @@ export async function executeSplit({
   upstream: Record<string, string>;
   context: AgentContext;
   limit: number;
+  settings: ExecutionSettings;
   agent: Agent;
   history: readonly RunEvent[];
   signal: AbortSignal;
@@ -86,16 +68,13 @@ export async function executeSplit({
       e.id === step.id &&
       (e.round ?? 1) === context.round,
   );
-  async function call<T>(
-    split: SplitContext,
-    parse: (text: string, m: ModelMetrics) => T,
-  ): Promise<T> {
+  async function call(split: Extract<SplitContext, { phase: "part" }>) {
     signal.throwIfAborted();
     const started = performance.now();
     const measured: ModelMetrics = {
       requests: 0,
       splitStage: split.phase,
-      partNumber: split.phase === "part" ? split.index + 1 : undefined,
+      partNumber: split.index + 1,
     };
     let outcome: NodeMetric["outcome"] = "error";
     try {
@@ -106,9 +85,9 @@ export async function executeSplit({
       signal.throwIfAborted();
       if (typeof output !== "string" || !output.trim())
         throw new ExecutionFailure("empty_response", step.id);
-      const value = parse(output, measured);
+
       outcome = "done";
-      return value;
+      return output;
     } catch (error) {
       throw classifyFailure(error, signal, step.id);
     } finally {
@@ -125,10 +104,27 @@ export async function executeSplit({
   let plan: Plan;
   if (savedPlan?.phase === "plan") plan = savedPlan.plan;
   else {
-    plan = await call({ phase: "plan", limit }, (text, m) =>
-      parsePlan(text, limit, m, step.id),
-    );
-    emit({ type: "split", ...identity, split: { phase: "plan", plan } });
+    const generated = await generateStructured({
+      step,
+      task,
+      upstream,
+      agent,
+      signal,
+      emit,
+      onMetric,
+      settings,
+      context: { ...context, split: { phase: "plan", limit } },
+    });
+    signal.throwIfAborted();
+    if (generated.kind !== "plan")
+      throw new ExecutionFailure("invalid_plan", step.id);
+    plan = generated.plan;
+    emit({
+      type: "split",
+      ...identity,
+      extracted: generated.extracted,
+      split: { phase: "plan", plan },
+    });
   }
   const completed: string[] = [];
   for (const [index, item] of plan.tasks.entries()) {
@@ -139,10 +135,12 @@ export async function executeSplit({
     let output: string;
     if (saved?.phase === "part") output = saved.output;
     else {
-      output = await call(
-        { phase: "part", tasks: plan.tasks, index, completed: [...completed] },
-        (text) => text,
-      );
+      output = await call({
+        phase: "part",
+        tasks: plan.tasks,
+        index,
+        completed: [...completed],
+      });
       emit({
         type: "split",
         ...identity,

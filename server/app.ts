@@ -477,12 +477,17 @@ export function createApp(env: NodeJS.ProcessEnv = process.env) {
     function emit(event: RunEvent) {
       if (!collecting) return;
       run.events.push(event);
-      if (event.type === "start" || persistedProgress(event)) {
+      if (
+        event.type === "start" ||
+        event.type === "repair" ||
+        persistedProgress(event)
+      ) {
         run.metrics = measure();
         try {
           // Commit each sibling independently before a done frame or downstream work.
           store.checkpoint(run);
-          if (persistedProgress(event)) clock.progress();
+          if (persistedProgress(event) || event.type === "repair")
+            clock.progress();
         } catch {
           run.events.pop();
           throw new ExecutionFailure("checkpoint_failed", event.id);

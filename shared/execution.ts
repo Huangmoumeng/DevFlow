@@ -4,6 +4,7 @@ export const defaultCallSeconds = 120;
 export const maxCallSeconds = 1800;
 export const maxRunMinutes = 1440;
 export const maxParts = 6;
+export const maxRepairs = 2;
 export const planSchema = z
   .object({
     tasks: z
@@ -41,6 +42,9 @@ export const executionSettingsSchema = z
   .object({
     instructions: z.string().max(2000).optional(),
     splitLimit: z.number().int().min(2).max(maxParts).optional(),
+    repairLimit: z.number().int().min(0).max(maxRepairs).optional(),
+    allowTextFallback: z.boolean().optional(),
+    promptOnly: z.boolean().optional(),
     callSeconds: z.number().int().min(1).max(maxCallSeconds).optional(),
     runMinutes: z.number().int().min(1).max(maxRunMinutes).optional(),
   })

@@ -94,6 +94,9 @@
   align-items: center;
   gap: 8px;
 }
+.split-settings p + .split-toggle {
+  margin-top: 12px;
+}
 .split-settings .split-toggle input {
   margin: 0;
   width: 16px;

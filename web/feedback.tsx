@@ -105,6 +105,19 @@ export function RoundResults({
   const done = events.filter((e) => e.type === "done");
   return (
     <>
+      {events.map((e, i) =>
+        e.type === "repair" ? (
+          <small key={"repair-" + i}>
+            格式修复 {e.repair} · {e.text}
+          </small>
+        ) : e.textFallback ? (
+          <p className="verdict" key={"fallback-" + i}>
+            结构化校验未通过，已按文本继续。请人工核对以下内容。
+          </p>
+        ) : e.extracted ? (
+          <small key={"extract-" + i}>已提取 JSON 并通过校验</small>
+        ) : null,
+      )}
       {events.map((event, i) => {
         if (event.split?.phase !== "plan") return null;
         const tasks = event.split.plan.tasks;

@@ -114,6 +114,7 @@ export const runEventSchema = z
   .object({
     type: z.enum([
       "start",
+      "repair",
       "split",
       "done",
       "skip",
@@ -122,6 +123,9 @@ export const runEventSchema = z
       "finish",
     ]),
     split: splitEventSchema.optional(),
+    repair: z.number().int().min(1).max(2).optional(),
+    extracted: z.boolean().optional(),
+    textFallback: z.boolean().optional(),
     approval: approvalFields
       .extend({
         at: z.number().int().nonnegative(),
@@ -145,8 +149,20 @@ export const runEventSchema = z
   })
   .refine((event) => {
     if (event.split && event.type !== "split") return false;
+    if (event.repair && event.type !== "repair") return false;
+    if (
+      event.textFallback &&
+      (event.type !== "done" ||
+        event.artifact ||
+        event.decision ||
+        event.call ||
+        event.branch)
+    )
+      return false;
     if (event.citations && event.type !== "done") return false;
     if (event.approval && event.type !== "done") return false;
+    if (event.type === "repair")
+      return !!event.id && !!event.text && !!event.repair;
     if (event.type === "split") return !!event.id && !!event.split;
     if (event.type === "pause") return !!event.id;
     if (event.type === "start" || event.type === "skip") return !!event.id;
@@ -595,7 +611,11 @@ export function nodeStatus(
   if (last?.type === "skip") return "skipped";
   const stopped =
     events.at(-1)?.type === "error" || (!running && events.length > 0);
-  if (last?.type === "start" || last?.type === "split")
+  if (
+    last?.type === "start" ||
+    last?.type === "split" ||
+    last?.type === "repair"
+  )
     return stopped ? "interrupted" : "start";
   return stopped && events.at(-1)?.type !== "pause" ? "skipped" : "waiting";
 }

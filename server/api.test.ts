@@ -519,7 +519,12 @@ test("round checkpoints survive restart and SSE replays the decision, latest art
     };
     reply(res, outputs[key] ?? "unexpected");
   });
-  const first = await readRun(await api.request("runs", "POST", feedbackFlow));
+  const first = await readRun(
+    await api.request("runs", "POST", {
+      ...feedbackFlow,
+      execution: { repairLimit: 0 },
+    }),
+  );
   assert.equal(first.terminal.type, "failed");
   assert.equal(first.events.at(-1)?.code, "invalid_output");
   assert.equal(first.events.at(-1)?.nodeId, "n4");
@@ -683,9 +688,16 @@ async function readRun(response: Response) {
   assert.match(terminal.runId, /^[a-f0-9-]{36}$/);
   assert.ok(
     events.every((event) =>
-      ["start", "split", "done", "skip", "pause", "finish", "error"].includes(
-        event.type,
-      ),
+      [
+        "start",
+        "repair",
+        "split",
+        "done",
+        "skip",
+        "pause",
+        "finish",
+        "error",
+      ].includes(event.type),
     ),
   );
   return { events: events as RunEvent[], terminal };
@@ -729,6 +741,245 @@ function reply(
     }),
   );
 }
+
+const contractJob = {
+  task: "接口契约",
+  steps: [feedbackFlow.steps[0]],
+  links: [],
+};
+const validContract = JSON.stringify({
+  summary: "接口契约",
+  items: ["GET /tasks"],
+});
+
+test("structured: native schema, indexed repair prompt, safe SSE replay and cumulative metrics", async (t) => {
+  const requests: {
+    response_format?: {
+      type: string;
+      json_schema: {
+        strict: boolean;
+        schema: { additionalProperties: boolean };
+      };
+    };
+    messages: { content: string }[];
+  }[] = [];
+  const api = await setup(
+    t,
+    async (req, res) => {
+      let raw = "";
+      for await (const chunk of req) raw += chunk;
+      requests.push(JSON.parse(raw));
+      reply(
+        res,
+        requests.length === 1
+          ? '{"summary":"ok","items":["ok",{"field":"private-bad-response"}]}'
+          : "说明\n" + validContract + "\n以上为契约。",
+        "stop",
+        17,
+      );
+    },
+    undefined,
+    { OPENAI_INPUT_USD_PER_MTOK: "1", OPENAI_OUTPUT_USD_PER_MTOK: "2" },
+  );
+  const events = await savedEvents(
+    await api.request("runs", "POST", contractJob),
+  );
+  assert.equal(requests.length, 2);
+  const fmt = requests[0].response_format!;
+  assert.equal(fmt.type, "json_schema");
+  assert.equal(fmt.json_schema.strict, true);
+  assert.equal(fmt.json_schema.schema.additionalProperties, false);
+  const repair = JSON.parse(requests[1].messages[1].content).context.repair;
+  assert.match(repair.issue, /items\[1\].*字符串/);
+  assert.match(repair.previous, /private-bad-response/);
+  assert.doesNotMatch(requests[1].messages[0].content, /private-bad-response/);
+  assert.deepEqual(
+    events.map((e) => e.type),
+    ["start", "repair", "done", "finish"],
+  );
+  assert.equal(events[1].text, repair.issue);
+  assert.equal(events[2].extracted, true);
+  assert.deepEqual(events[2].artifact, JSON.parse(validContract));
+  const [saved] = await api.history();
+  assert.equal(saved.metrics?.requests, 2);
+  assert.equal(saved.metrics?.retries, 1);
+  assert.equal(saved.metrics?.outputTokens, 34);
+  assert.equal(saved.metrics?.inputTokens, 200);
+  assert.equal(saved.metrics?.measuredResponses, 2);
+  assert.equal(saved.metrics?.estimatedUsd, 0.000268);
+  assert.equal(saved.metrics?.nodes[1].repair, 1);
+  assert.equal(saved.metrics?.nodes[1].formatMode, "schema");
+  assert.equal(saved.checkpoint?.index?.entries.length, 1);
+  assert.doesNotMatch(
+    JSON.stringify([events, saved]),
+    /private-bad-response|local-only/,
+  );
+  await api.restart();
+  assert.deepEqual(
+    await savedEvents(
+      await api.request("runs/" + saved.id + "/events?attempt=1"),
+    ),
+    events,
+  );
+  assert.equal(requests.length, 2);
+});
+
+test("structured: only unsupported response formats downgrade, once per model in this execution", async (t) => {
+  const formats: (string | undefined)[] = [];
+  const api = await setup(t, async (req, res) => {
+    let raw = "";
+    for await (const chunk of req) raw += chunk;
+    const f = JSON.parse(raw).response_format;
+    formats.push(f?.type);
+    if (f) {
+      res.writeHead(400, { "Content-Type": "application/json" });
+      return res.end(
+        JSON.stringify({
+          error: {
+            message: "Unsupported response_format json_schema",
+            type: "invalid_request_error",
+          },
+        }),
+      );
+    }
+    reply(res, validContract);
+  });
+  const job = {
+    ...contractJob,
+    steps: [contractJob.steps[0], { ...contractJob.steps[0], id: "n2" }],
+    links: [{ source: "n1", target: "n2" }],
+  };
+  await savedEvents(await api.request("runs", "POST", job));
+  assert.deepEqual(formats, ["json_schema", undefined, undefined]);
+  const [run] = await api.history();
+  assert.equal(run.metrics?.requests, 3);
+  assert.deepEqual(
+    run.metrics?.nodes.map((n) => n.formatMode),
+    ["unsupported", "unsupported"],
+  );
+  await savedEvents(
+    await api.request("runs", "POST", {
+      ...contractJob,
+      execution: { promptOnly: true },
+    }),
+  );
+  assert.equal(formats.length, 4);
+  assert.equal(formats[3], undefined);
+});
+
+test("structured: strict by default, two repairs at most; unexpected fields and replies remain private", async (t) => {
+  const logs = captureFailures(t);
+  let count = 0;
+  const api = await setup(t, (_req, res) => {
+    count++;
+    reply(
+      res,
+      JSON.stringify({
+        summary: "secret-value",
+        items: ["ok"],
+        "private-field": "private-content",
+      }),
+    );
+  });
+  for (const repairLimit of [-1, 3, 0.5]) {
+    await assertApiError(
+      await api.request("runs", "POST", {
+        ...contractJob,
+        execution: { repairLimit },
+      }),
+      400,
+    );
+  }
+  const { terminal, events } = await readRun(
+    await api.request("runs", "POST", contractJob),
+  );
+  assert.equal(terminal.type, "failed");
+  assert.equal(events.at(-1)?.code, "invalid_output");
+  assert.match(events.at(-1)!.text!, /未定义字段.*2 次/);
+  assert.equal(count, 3);
+  assert.deepEqual(
+    events.map((e) => e.type),
+    ["start", "repair", "repair", "error"],
+  );
+  assert.doesNotMatch(
+    JSON.stringify([terminal, events, await api.history(), logs]),
+    /secret-value|private-field|private-content|local-only/,
+  );
+});
+
+test("structured: text fallback is explicit and never bypasses conditions, tools or split plans", async (t) => {
+  captureFailures(t);
+  const execution = { allowTextFallback: true, repairLimit: 1, splitLimit: 2 };
+  const api = await setup(t, (_req, res) => reply(res, "普通文字"));
+  const events = await savedEvents(
+    await api.request("runs", "POST", { ...contractJob, execution }),
+  );
+  const done = events.find((e) => e.type === "done")!;
+  assert.equal(done.textFallback, true);
+  assert.equal(done.artifact, undefined);
+  assert.equal(done.text, "普通文字");
+  const gate = {
+    ...feedbackFlow,
+    steps: feedbackFlow.steps.map((s) =>
+      s.role === "web" || s.role === "api" ? { ...s, role: "custom" } : s,
+    ),
+  };
+  for (const [job, code] of [
+    [gate, "invalid_output"],
+    [toolFlow, "invalid_tool"],
+    [{ ...contractJob, steps: [example.steps[1]] }, "invalid_plan"],
+  ] as const) {
+    const result = await readRun(
+      await api.request("runs", "POST", { ...job, execution }),
+    );
+    assert.equal(result.terminal.type, "failed");
+    assert.equal(result.events.at(-1)?.code, code);
+    assert.ok(
+      result.events.every(
+        (e) => !e.decision && !e.call && !e.branch && !e.split,
+      ),
+    );
+  }
+});
+
+test("structured: no format retries on generic 400, authentication, truncation, refusal or empty response", async (t) => {
+  captureFailures(t);
+  let count = 0;
+  const api = await setup(t, (_req, res) => {
+    count++;
+    if (count < 3) {
+      res.writeHead(count === 1 ? 400 : 401, {
+        "Content-Type": "application/json",
+      });
+      return res.end(
+        JSON.stringify({
+          error: {
+            message: count === 1 ? "Invalid input" : "unsupported json_schema",
+          },
+        }),
+      );
+    }
+    if (count === 5) return reply(res, "blocked", "content_filter");
+    reply(res, count === 3 ? "partial" : "", count === 3 ? "length" : "stop");
+  });
+  for (const code of [
+    "execution_failed",
+    "unauthorized",
+    "truncated",
+    "empty_response",
+    "refused",
+  ]) {
+    const result = await readRun(
+      await api.request("runs", "POST", {
+        ...contractJob,
+        execution: { allowTextFallback: true },
+      }),
+    );
+    assert.equal(result.events.at(-1)?.code, code);
+    assert.equal(result.events.length, 2);
+  }
+  assert.equal(count, 5);
+});
 
 test("split work survives SSE replay and restart; resume only calls the unfinished part and downstream", async (t) => {
   const calls: { phase: string; limit: number; data: string }[] = [];
@@ -860,7 +1111,7 @@ test("split plan validation rejects invalid, duplicate or excessive tasks before
     task: "测试",
     steps: [example.steps[2]],
     links: [],
-    execution: { splitLimit: 2 },
+    execution: { splitLimit: 2, repairLimit: 0 },
   };
   for (const splitLimit of [1, 7, 2.5]) {
     await assertApiError(

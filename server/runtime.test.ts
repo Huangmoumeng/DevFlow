@@ -180,6 +180,85 @@ test("invalid artifacts, decisions and unauthorized revision targets stop before
     { code: "invalid_output", nodeId: "n1" },
   );
 });
+test("repairing a condition never routes until strict validation and does not repeat its parents", async () => {
+  const events: RunEvent[] = [];
+  const seen: string[] = [];
+  await execute(
+    { ...template(1), execution: { allowTextFallback: true } },
+    async (step, _task, _inputs, _signal, _m, c) => {
+      seen.push(step.id);
+      if (step.format) return artifact;
+      if (step.role !== "condition") return "ok";
+      const n = seen.filter((i) => i === step.id).length;
+      if (n === 1) return decision(false, ["n1"]);
+      if (n === 2) {
+        assert.match(c!.repair!.issue, /targets\[0\]/);
+        return "请不要通过 " + decision(true);
+      }
+      assert.match(c!.repair!.issue, /JSON/);
+      return decision(true);
+    },
+    (e) => events.push(e),
+    new AbortController().signal,
+    undefined,
+    [],
+    () => true,
+  );
+  assert.deepEqual(seen.sort(), ["n1", "n2", "n3", "n4", "n4", "n4", "n5"]);
+  assert.deepEqual(
+    events.filter((e) => e.id === "n4").map((e) => e.type),
+    ["start", "repair", "repair", "done"],
+  );
+  assert.equal(events.filter((e) => e.branch === "pass").length, 1);
+  assert.equal(
+    events.filter((e) => e.type === "repair").every((e) => e.round === 1),
+    true,
+  );
+});
+
+test("single fenced artifacts can be extracted while multiple objects and arrays cannot be salvaged", async () => {
+  const job = { task: "contract", steps: [feedbackFlow.steps[0]], links: [] };
+  const log = await simulate(
+    job,
+    async () => "\x60\x60\x60json\n" + artifact + "\n\x60\x60\x60",
+  );
+  assert.equal(log[1].extracted, true);
+  assert.deepEqual(log[1].artifact, JSON.parse(artifact));
+  for (const bad of [
+    artifact + "\n" + artifact,
+    "解释 [" + artifact + "]",
+    JSON.stringify({ summary: "ok", items: ["a".repeat(1501)] }),
+  ]) {
+    await assert.rejects(
+      simulate(job, async () => bad),
+      (err) =>
+        err instanceof Error && /JSON|items\[0\].*1500/.test(err.message),
+    );
+  }
+});
+
+test("cancelling at a repair event prevents a second model request", async () => {
+  const controller = new AbortController();
+  let calls = 0;
+  await assert.rejects(
+    execute(
+      template(0),
+      async () => {
+        calls++;
+        return "invalid";
+      },
+      (e) => {
+        if (e.type === "repair") controller.abort();
+      },
+      controller.signal,
+      undefined,
+      [],
+      () => true,
+    ),
+  );
+  assert.equal(calls, 1);
+});
+
 test("invalid exits, unmanaged revisions and fan-out on a revised input are rejected", () => {
   for (const limit of [-1, 0.5, 4])
     assert.equal(flowSchema.safeParse(template(limit)).success, false);

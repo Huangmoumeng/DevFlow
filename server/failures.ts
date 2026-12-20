@@ -19,6 +19,7 @@ const messages = {
   rate_limited: "模型请求受限（429），请稍后重试或检查额度",
   invalid_citation: "审查结果缺少有效引用，或文件与行号不在所选范围内，请重试",
   empty_response: "模型未返回有效文本，请调整提示词后重试",
+  refused: "模型拒绝生成本次内容，已停止执行，请检查任务范围",
   truncated: "模型输出达到长度上限，已停止运行，请缩短任务或减少输入",
   execution_failed: "执行失败，请检查模型配置和网络",
 };
