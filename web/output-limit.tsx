@@ -170,7 +170,11 @@ export function ResumeButton({
                 />
                 关闭此节点的 DeepSeek 思考模式
               </label>
-              <p>减少推理开销，复杂任务的回答质量可能变化。</p>
+              <p>
+                {step.role === "condition"
+                  ? "关闭思考可能漏掉跨节点冲突。正式验收建议保留思考，遇到截断时优先提高输出上限。"
+                  : "关闭思考可减少推理开销，复杂任务可能遗漏细节。"}
+              </p>
             </>
           )}
           {canShorten && (

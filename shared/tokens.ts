@@ -7,6 +7,7 @@ export const tokenLimitSchema = z.number().int().positive();
 export function supportsThinkingSwitch(model?: string) {
   return (
     model === "deepseek-flash" ||
+    model === "deepseek-v4.1-flash-1017" ||
     model === "deepseek-v4-pro" ||
     model === "deepseek-v4-flash"
   );

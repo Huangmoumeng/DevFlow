@@ -24,6 +24,18 @@ export const artifactSchema = z
 export type Decision = z.infer<typeof decisionSchema>;
 export type Artifact = z.infer<typeof artifactSchema>;
 export const branchSchema = z.enum(["pass", "fail"]);
+// Budget for extra split outputs at a decision, not a limit on generated content.
+export const defaultReviewChars = 48000;
+const reviewCoverageSchema = z
+  .object({
+    parts: z.number().int().positive(),
+    full: z.number().int().nonnegative(),
+    excerpts: z.number().int().nonnegative(),
+    chars: z.number().int().nonnegative(),
+    withheld: z.number().int().nonnegative(),
+  })
+  .refine((c) => c.full + c.excerpts + c.withheld <= c.parts);
+export type ReviewCoverage = z.infer<typeof reviewCoverageSchema>;
 export const flowSchema = z.object({
   task: z.string().trim().min(1),
   context: z.string().optional(),
@@ -53,6 +65,7 @@ export const flowSchema = z.object({
           .refine((s) => !!s.trim())
           .optional(),
         maxRevisions: z.number().int().min(0).max(3).optional(),
+        reviewChars: z.number().int().nonnegative().optional(),
         format: z.literal("artifact").optional(),
         includeAncestors: z.boolean().optional(),
         modelId: z.uuid().optional(),
@@ -137,6 +150,7 @@ export const runEventSchema = z
       .optional(),
     round: z.number().int().min(1).max(4).optional(),
     decision: decisionSchema.optional(),
+    reviewCoverage: reviewCoverageSchema.optional(),
     artifact: artifactSchema.optional(),
     call: toolCallSchema.optional(),
     receipt: toolReceiptSchema.optional(),
@@ -149,6 +163,8 @@ export const runEventSchema = z
   })
   .refine((event) => {
     if (event.split && event.type !== "split") return false;
+    if (event.reviewCoverage && (event.type !== "done" || !event.decision))
+      return false;
     if (event.repair && event.type !== "repair") return false;
     if (
       event.textFallback &&
@@ -549,6 +565,13 @@ export function validateGraph(flow: Flow) {
       throw Error("人工审批只能由用户确认，不使用模型或输出格式");
     if (step.format && (step.role === "condition" || step.role === "static"))
       throw Error("条件与静态检查节点使用固定输出格式");
+    if (
+      step.reviewChars !== undefined &&
+      (step.role !== "condition" ||
+        !Number.isSafeInteger(step.reviewChars) ||
+        step.reviewChars < 0)
+    )
+      throw Error("只有条件节点可设置验收正文预算，请填写非负整数或留空");
     if (step.role !== "condition") {
       if (step.maxRevisions !== undefined)
         throw Error("只有条件节点可配置修改次数");

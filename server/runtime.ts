@@ -17,8 +17,10 @@ import { invokeTool } from "./tools.ts";
 import { executeSplit, type SplitContext } from "./split.ts";
 
 import { generateStructured } from "./structured.ts";
+import { evidenceIndex, type Evidence } from "./evidence.ts";
 
 export type AgentContext = {
+  evidence?: Evidence[];
   repair?: { issue: string; previous: string };
   split?: SplitContext;
   shared?: string;
@@ -77,6 +79,7 @@ export async function execute(
   modelWork: (step: Step) => boolean = () => false,
 ) {
   const parents = validateGraph(flow);
+  const evidence = evidenceIndex(history);
   let waiting: Step | undefined;
   const steps = new Map(flow.steps.map((s) => [s.id, s]));
   async function tool(step: Step, results: Outputs) {
@@ -122,10 +125,29 @@ export async function execute(
       feedback,
       previous: results[step.id]?.text,
     };
-    if (step.role === "condition")
+    const review =
+      step.role === "condition" && modelWork(step)
+        ? evidence.select(
+            step,
+            ids.map((id) => steps.get(id)!),
+            results,
+            [
+              flow.task,
+              flow.context,
+              flow.execution?.instructions,
+              step.prompt,
+              feedback,
+            ]
+              .filter(Boolean)
+              .join("\n"),
+          )
+        : undefined;
+    if (step.role === "condition") {
+      if (review) context.evidence = review.evidence;
       context.candidates = Object.fromEntries(
         ids.map((id) => [id, steps.get(id)!.label]),
       );
+    }
     if (step.includeAncestors) {
       const visible = new Set(ids);
       for (const id of visible) {
@@ -165,7 +187,10 @@ export async function execute(
         agent,
         history,
         signal,
-        emit,
+        emit: (event) => {
+          emit(event);
+          evidence.record(event);
+        },
         onMetric,
       });
     if (step.format || step.role === "condition") {
@@ -193,6 +218,7 @@ export async function execute(
         event = {
           ...done,
           decision,
+          ...(review ? { reviewCoverage: review.coverage } : {}),
           branch,
           text: JSON.stringify(decision),
           extracted: output.extracted,

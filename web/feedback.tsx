@@ -1,4 +1,9 @@
-import type { Flow, Step, RunEvent } from "../shared/flow";
+import {
+  defaultReviewChars,
+  type Flow,
+  type Step,
+  type RunEvent,
+} from "../shared/flow";
 import "./feedback.css";
 
 export function OutputSettings({
@@ -47,6 +52,29 @@ export function OutputSettings({
             </p>
           )}
           <p>演示模式首轮固定退回第一个上游，第二轮固定通过。</p>
+          <label>
+            验收正文预算（字符）
+            <input
+              type="number"
+              min={0}
+              step={1}
+              disabled={locked}
+              value={step.reviewChars ?? ""}
+              placeholder={String(defaultReviewChars)}
+              onChange={(e) =>
+                update({
+                  reviewChars:
+                    e.target.value === "" ? undefined : e.target.valueAsNumber,
+                })
+              }
+            />
+          </label>
+          <p>
+            仅补充同一模型配置的直接上游子任务正文。留空默认{" "}
+            {defaultReviewChars} 字符，超出时分项节选。填 0
+            只看摘要。补充正文会增加输入费用，思考模型还可能需要更高的输出 Token
+            上限。
+          </p>
         </>
       ) : (
         <>
@@ -161,6 +189,18 @@ export function RoundResults({
                   第 {e.round ?? 1} 轮 · {outcome}
                 </b>
                 <p>{reason.feedback}</p>
+                {e.reviewCoverage && (
+                  <small>
+                    验收依据 · 全文 {e.reviewCoverage.full} 项 · 节选{" "}
+                    {e.reviewCoverage.excerpts} 项 · 仅摘要{" "}
+                    {e.reviewCoverage.parts -
+                      e.reviewCoverage.full -
+                      e.reviewCoverage.excerpts}{" "}
+                    项 · 正文 {e.reviewCoverage.chars} 字符
+                    {e.reviewCoverage.withheld > 0 &&
+                      "（不同模型配置的正文未发送）"}
+                  </small>
+                )}
                 {!e.branch && (
                   <small>
                     退回给{" "}

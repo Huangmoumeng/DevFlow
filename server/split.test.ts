@@ -40,13 +40,26 @@ test("split branches join on summaries, only targeted branches replan on feedbac
     if (step.role === "condition") {
       assert.match(upstream.n2, new RegExp("web-" + ctx!.round));
       assert.match(upstream.n3, /api-1/);
-      assert.doesNotMatch(JSON.stringify(ctx), /implementation/);
+      assert.doesNotMatch(JSON.stringify(ctx!.ancestors), /implementation/);
+      assert.deepEqual(
+        ctx!.evidence?.map((e) => [e.nodeId, e.round, e.complete]),
+        [
+          ["n2", ctx!.round, true],
+          ["n3", 1, true],
+        ],
+      );
+      assert.match(
+        ctx!.evidence![0].passages[0],
+        new RegExp("web-" + ctx!.round + "\\nimplementation"),
+      );
       return JSON.stringify(
         ctx!.round === 1
           ? { passed: false, feedback: "修订表单", targets: ["n2"] }
           : { passed: true, feedback: "ok", targets: [] },
       );
     }
+    assert.equal(ctx?.evidence, undefined);
+    assert.doesNotMatch(JSON.stringify(ctx), /implementation/);
     return "report";
   };
   await execute(

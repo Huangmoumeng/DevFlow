@@ -611,7 +611,7 @@ async function setup(
     if (timeoutMs) env.OPENAI_TIMEOUT_MS = String(timeoutMs);
     env.OPENAI_API_KEY = "local-only";
     env.OPENAI_BASE_URL = fake.url + "/v1";
-    env.OPENAI_MODEL = "local";
+    env.OPENAI_MODEL ??= "local";
   }
   async function start() {
     const { app, close } = createApp(env);
@@ -979,6 +979,104 @@ test("structured: no format retries on generic 400, authentication, truncation, 
     assert.equal(result.events.length, 2);
   }
   assert.equal(count, 5);
+});
+
+test("a truncated decision reuses split bodies after restart without leaking them to delivery or replaying work", async (t) => {
+  captureFailures(t);
+  let parts = 0,
+    plans = 0;
+  const gates: unknown[] = [];
+  const budgets: number[] = [];
+  const thinking: unknown[] = [];
+  const deliveries: string[] = [];
+  const api = await setup(
+    t,
+    async (req, res) => {
+      let raw = "";
+      for await (const chunk of req) raw += chunk;
+      const body = JSON.parse(raw);
+      thinking.push(body.thinking?.type);
+      const { context, upstream } = JSON.parse(body.messages[1].content);
+      if (context.split?.phase === "plan") {
+        plans++;
+        return reply(
+          res,
+          JSON.stringify({ tasks: [{ title: "列表", scope: "权限" }] }),
+        );
+      }
+      if (context.split) {
+        parts++;
+        return reply(res, "摘要：列表\n正文证据：仅本人可见");
+      }
+      if (context.candidates) {
+        gates.push(context.evidence);
+        budgets.push(body.max_tokens ?? body.max_completion_tokens);
+        if (gates.length === 1) return reply(res, "partial", "length", 2048);
+        return reply(
+          res,
+          JSON.stringify({ passed: true, targets: [], feedback: "通过" }),
+        );
+      }
+      if (!Object.keys(upstream).length) return reply(res, validContract);
+      deliveries.push(raw);
+      reply(res, "交付");
+    },
+    undefined,
+    { OPENAI_MODEL: "deepseek-v4.1-flash-1017" },
+  );
+  const job = { ...feedbackFlow, execution: { splitLimit: 2, repairLimit: 0 } };
+  const first = await readRun(await api.request("runs", "POST", job));
+  assert.equal(first.terminal.type, "failed");
+  assert.equal(first.events.at(-1)?.code, "truncated");
+  const [record] = await api.history();
+  await api.restart();
+  const path = "runs/" + record.id;
+  const events = await savedEvents(
+    await api.request(path + "/resume", "POST", {
+      attempt: 1,
+      revision: record.checkpoint!.index!.revision,
+      outputOverride: {
+        nodeId: "n4",
+        maxOutputTokens: 16000,
+        disableThinking: true,
+      },
+    }),
+  );
+  assert.deepEqual(budgets, [2048, 16000]);
+  assert.deepEqual(thinking, [
+    ...Array(6).fill(undefined),
+    "disabled",
+    undefined,
+  ]);
+  assert.deepEqual([plans, parts, deliveries.length], [2, 2, 1]);
+  assert.doesNotMatch(deliveries[0], /正文证据/);
+  const output = "摘要：列表\n正文证据：仅本人可见";
+  const expected = ["n2", "n3"].map((nodeId) => ({
+    nodeId,
+    round: 1,
+    part: 1,
+    complete: true,
+    passages: [output],
+  }));
+  assert.deepEqual(gates, [expected, expected]);
+  const coverage = {
+    parts: 2,
+    full: 2,
+    excerpts: 0,
+    withheld: 0,
+    chars: output.length * 2,
+  };
+  assert.deepEqual(events.find((e) => e.decision)?.reviewCoverage, coverage);
+  await api.restart();
+  assert.deepEqual(
+    (await api.history())[0].events.find((e) => e.decision)?.reviewCoverage,
+    coverage,
+  );
+  assert.deepEqual(
+    await savedEvents(await api.request(path + "/events?attempt=2")),
+    events,
+  );
+  assert.equal(gates.length, 2);
 });
 
 test("long contracts, feedback and task scopes survive validation, revision, storage and replay without repairs", async (t) => {

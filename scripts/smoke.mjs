@@ -592,6 +592,8 @@ try {
   await openTemplates();
   page.once("dialog", (d) => d.accept());
   await shelf.getByLabel("使用全栈联调与反馈").click();
+  await page.locator(".card.gate strong").click();
+  await page.getByLabel("验收正文预算（字符）").fill("22000");
   await page.locator(".execution-panel summary").click();
   await page.getByLabel("工作流统一要求").fill("本轮只做评论");
   await page.getByText("追加「精简交付」要求").click();
@@ -617,6 +619,10 @@ try {
     "评论统一用 content",
   );
   await page.getByLabel("最多退回修改").waitFor();
+  assert.equal(
+    await page.getByLabel("验收正文预算（字符）").inputValue(),
+    "22000",
+  );
   assert.equal(await page.getByLabel("最多退回修改").inputValue(), "2");
   assert.equal(await page.locator(".react-flow__edge.branch-pass").count(), 1);
   assert.equal(await page.locator(".react-flow__edge.branch-fail").count(), 1);
