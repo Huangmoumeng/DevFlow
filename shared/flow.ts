@@ -1,6 +1,7 @@
 import { citationSchema, manifestSchema, reviewSchema } from "./repository.ts";
 import { runMetricsSchema } from "./metrics.ts";
 import { z } from "zod";
+import { contractSchema } from "./contract.ts";
 import { tokenLimitSchema } from "./tokens.ts";
 import { executionSettingsSchema, splitEventSchema } from "./execution.ts";
 import { toolCallSchema, toolReceiptSchema } from "./tools.ts";
@@ -12,9 +13,10 @@ export const decisionSchema = z
     passed: z.boolean(),
     feedback: z.string().trim().min(1),
     targets: z.array(id).optional(),
+    parts: z.array(z.number().int().positive()).optional(),
   })
   .strict()
-  .refine((d) => !d.passed || !d.targets?.length);
+  .refine((d) => !d.passed || (!d.targets?.length && !d.parts?.length));
 export const artifactSchema = z
   .object({
     summary: z.string().trim().min(1),
@@ -43,6 +45,14 @@ const reviewCoverageSchema = z
             kind: z.enum(["syntax", "jsx_tag", "unparsed"]),
           }),
         ),
+        contractDrift: z
+          .array(
+            snippetLocation.extend({
+              name: z.string(),
+              kind: z.enum(["union", "container"]),
+            }),
+          )
+          .optional(),
         contractDifferences: z
           .array(
             z.object({
@@ -94,7 +104,7 @@ export const flowSchema = z.object({
         maxRevisions: z.number().int().min(0).max(3).optional(),
         reviewChars: z.number().int().nonnegative().optional(),
         split: z.boolean().optional(),
-        format: z.literal("artifact").optional(),
+        format: z.enum(["artifact", "contract"]).optional(),
         includeAncestors: z.boolean().optional(),
         modelId: z.uuid().optional(),
         maxOutputTokens: tokenLimitSchema.optional(),
@@ -161,7 +171,9 @@ const approvalFields = z.object({
   choice: z.enum(["approve", "reject"]),
   comment: z.string().trim(),
 });
-export type Approval = z.infer<typeof approvalFields>;
+export type Approval = z.infer<typeof approvalFields> & {
+  contract?: z.infer<typeof contractSchema>;
+};
 export const runEventSchema = z
   .object({
     type: z.enum([
@@ -191,6 +203,7 @@ export const runEventSchema = z
     decision: decisionSchema.optional(),
     reviewCoverage: reviewCoverageSchema.optional(),
     artifact: artifactSchema.optional(),
+    contract: contractSchema.optional(),
     call: toolCallSchema.optional(),
     receipt: toolReceiptSchema.optional(),
     branch: branchSchema.optional(),
@@ -202,6 +215,15 @@ export const runEventSchema = z
   })
   .refine((event) => {
     if (event.split && event.type !== "split") return false;
+    if (
+      event.contract &&
+      (event.type !== "done" ||
+        event.artifact ||
+        event.decision ||
+        event.textFallback ||
+        event.approval?.choice === "reject")
+    )
+      return false;
     if (
       event.reviewCoverage &&
       (event.type !== "done" ||
@@ -301,13 +323,14 @@ export const resumeSchema = z
   .strict();
 export const approvalSchema = approvalFields
   .extend({
+    contract: contractSchema.optional(),
     nodeId: id,
     attempt: attemptSchema,
     revision: z.number().int().positive(),
     review: reviewSchema.optional(),
   })
   .strict()
-  .refine((x) => x.choice !== "reject" || !!x.comment);
+  .refine((x) => x.choice !== "reject" || (!!x.comment && !x.contract));
 const digest = z.string().regex(/^[a-f0-9]{64}$/);
 export const forkSchema = z
   .object({
@@ -576,7 +599,14 @@ export function validateGraph(flow: Flow) {
       throw Error("只有条件节点的出口需要指定通过或未通过");
     list.push(source);
   }
+  if (flow.steps.filter((s) => s.format === "contract").length > 1)
+    throw Error("每个工作流只能有一份共享接口契约");
   for (const step of flow.steps) {
+    if (
+      step.format === "contract" &&
+      (step.role !== "plan" || parents.get(step.id)!.length)
+    )
+      throw Error("共享接口契约需要使用起点需求分析节点");
     if (step.split !== undefined && !canSplit(step))
       throw Error("仅普通文本角色能单独设置任务拆分");
     if (

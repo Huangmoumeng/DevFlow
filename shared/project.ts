@@ -5,6 +5,7 @@ import { templates, feedbackFlow } from "./templates.ts";
 export const projectModes = {
   quick: {
     label: "快速方案",
+    contract: 8192,
     description: "6 个节点 · 契约、并行设计与联调验收",
     parts: 0,
     revisions: 1,
@@ -16,6 +17,7 @@ export const projectModes = {
   },
   standard: {
     label: "完整全栈",
+    contract: 20480,
     description: "15 个节点 · 确认契约、前后端分项开发、交叉审查",
     parts: 3,
     revisions: 1,
@@ -27,6 +29,7 @@ export const projectModes = {
   },
   deep: {
     label: "深入设计",
+    contract: 20480,
     description: "15 个节点 · 每端最多 4 项，最多返工 2 轮",
     parts: 4,
     revisions: 2,
@@ -86,7 +89,7 @@ export function buildProject(
   );
   flow.execution = {
     instructions:
-      "使用需求指定的技术栈。若未指定，默认 React + TypeScript、Node.js + Express、PostgreSQL。面向实际联调，只交付本节点负责的方案和必要实现，合并重复说明，省略脚手架。以根节点接口契约为准，审批意见明确修订的条款优先。严格复用枚举原值及大小写，不自行改变字段、单位、分页、权限和错误码。验收只退回有证据且阻断核心路径的问题。测试和文档只写关键用例与示例，明确标记尚未验证的部分。",
+      "使用需求指定的技术栈。若未指定，默认 React + TypeScript、Node.js + Express、PostgreSQL。面向实际联调，只交付本节点负责的方案和必要实现，合并重复说明，省略脚手架。以审批确认的共享接口契约为准，审批意见补充业务规则。严格复用枚举原值及大小写，不自行改变字段、单位、分页、权限和错误码。契约类型末尾 ? 对应 TypeScript 的 | null，字段仍必须返回。前端状态若用 undefined，请在边界显式转换。验收只退回有证据且阻断核心路径的问题。测试和文档只写关键用例与示例，明确标记尚未验证的部分。",
     ...(preset.parts
       ? {
           splitLimit: preset.parts,
@@ -125,7 +128,7 @@ export function buildProject(
     }
     if (preset.parts && (step.role === "web" || step.role === "api")) {
       step.prompt +=
-        " 每次交付先列出供后续复用的公共签名与返回字段，并按前序原文核对调用方。含 JSX 的片段用 tsx 或 jsx 标记，避免用注释代替表达式。若有乐观锁冲突，需要保留用户输入，并在重试前刷新服务端版本与可用操作。";
+        " 每次交付先列出供后续复用的公共签名与返回字段，并按前序原文核对调用方。只有可独立解析的代码才使用 ts、js、tsx、jsx 围栏。纯签名清单、SQL 和伪代码用对应的 text 或 sql 标记，禁用裸省略号代替语句。JSX 用 tsx 或 jsx 标记。若有乐观锁冲突，需要保留用户输入，并在重试前刷新服务端版本与可用操作。首屏失败给出明确的重试入口。写入成功后刷新失败，只重试读取，避免重复提交。";
       step.prompt +=
         " 复杂任务优先分开共享契约、关键写操作和查询展示。不要把所有事务、表结构和权限校验挤在一项。每项用一段关键路径代码说明实现，其余操作列出差异，避免复写完整工程。";
       step.prompt +=
@@ -140,9 +143,14 @@ export function buildProject(
       step.prompt +=
         " 只写可供后续角色直接引用的精简清单，建议 8 至 14 条、总计约 1200 汉字，必要时可展开。共用字段只定义一次，不输出示例数据、代码、SQL 或长篇解释。";
       if (step.id === "n1") {
+        step.format = "contract";
+        step.prompt =
+          "定义可直接供前端、后端、测试共同引用的最小接口契约。固定一套接口枚举原值、嵌套对象、身份与资源权限、分页和异常语义，规则精简，待确认假设集中列在 rules。不要输出实现代码或额外说明。";
         step.prompt +=
           " 枚举列出接口实际传输的值并固定大小写。明确每种角色能看到的数据与可选筛选条件，区分资源所有者和经办人。";
-        step.maxOutputTokens = mode === "quick" ? 6144 : 12288;
+        step.maxOutputTokens = preset.contract;
+        step.prompt +=
+          " rules 只写无法由类型或端点表达的跨接口约束，不附 SQL、事务步骤、组件、测试或风险清单。同一规则只定义一次。";
         step.prompt +=
           " 一条对应一组操作，紧凑写清方法、路径、关键请求和响应字段、状态码。统一分页、时间、权限、枚举值和并发版本约定。对跨端共享的嵌套对象，明确数组或映射、可空性、动作名称与具体字段类型。若存在时效指标，明确计算时点和边界。";
       }

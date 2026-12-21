@@ -38,6 +38,34 @@
   font-size: 12px;
   padding: 8px 0;
 }
+.contract-editor textarea {
+  box-sizing: border-box;
+  width: 100%;
+  min-height: 230px;
+  padding: 10px;
+  font:
+    12px/1.55 Consolas,
+    monospace;
+  background: white;
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  resize: vertical;
+}
+.contract-editor button {
+  margin-top: 8px;
+}
+.contract-view {
+  overflow-wrap: anywhere;
+  font-size: 13px;
+}
+.contract-view details {
+  padding: 8px 0;
+  border-top: 1px solid var(--border);
+}
+.contract-view summary {
+  cursor: pointer;
+  color: var(--accent);
+}
 .approval-box small,
 .versions small {
   color: #6b6f80;
@@ -77,4 +105,16 @@
   background: #f5f7fc;
   padding: 10px;
   line-height: 1.6;
+}
+
+.contract-exports {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  margin: 10px 0;
+}
+.contract-exports button {
+  font-size: 12px;
+  padding: 6px 9px;
+  color: var(--accent);
 }

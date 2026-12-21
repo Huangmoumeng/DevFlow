@@ -1,6 +1,7 @@
 import { parseSync } from "rolldown/utils";
 import type { Evidence } from "./evidence.ts";
 import type { ReviewCoverage } from "../shared/flow.ts";
+import type { Contract } from "../shared/contract.ts";
 
 type Check = NonNullable<ReviewCoverage["syntax"]>;
 type Location = Omit<Check["issues"][number], "kind">;
@@ -85,13 +86,26 @@ function* signatures(program: ReturnType<typeof parseSync>["program"]) {
 
 // Only inspect intact fenced blocks. Do not execute, resolve imports or infer
 // type correctness. An excerpt can cut through an otherwise valid construct.
-export function inspectSnippets(evidence: Evidence[]) {
+export function inspectSnippets(evidence: Evidence[], contract?: Contract) {
   const summary: Check = {
     checked: 0,
     issues: [],
   };
   const aliases = new Map<string, { values: string; location: Location }>();
   const flagged = new Set<string>();
+  const expected = new Map<string, string>();
+  if (contract) {
+    for (const e of contract.enums)
+      expected.set(e.name, JSON.stringify([...e.values].sort()));
+    const objects = new Set(contract.objects.map((o) => o.name));
+    for (const o of contract.objects)
+      for (const f of o.fields) {
+        const type = f.type.replace(/\?$/, "");
+        if (type.endsWith("[]")) expected.set(o.name + "." + f.name, "array");
+        else if (objects.has(type) || type === "object")
+          expected.set(o.name + "." + f.name, "object");
+      }
+  }
   for (const { nodeId, round, part, complete, passages } of evidence) {
     if (!complete) continue;
     const fences =
@@ -119,6 +133,12 @@ export function inspectSnippets(evidence: Evidence[]) {
                 line: line + source.slice(0, start).split("\n").length - 1,
               };
               const first = aliases.get(name);
+              if (expected.has(name) && expected.get(name) !== values)
+                (summary.contractDrift ??= []).push({
+                  name,
+                  kind,
+                  ...location,
+                });
               if (!first) aliases.set(name, { values, location });
               else if (
                 first.location.nodeId !== nodeId &&

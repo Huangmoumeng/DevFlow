@@ -1,3 +1,4 @@
+import { ContractView } from "./contract";
 import {
   defaultReviewChars,
   canSplit,
@@ -51,6 +52,8 @@ export function OutputSettings({
               可退回的直接上游为{" "}
               {upstream.map((s) => s.label).join("、") || "（尚未连接）"}
               。这些角色只能连向本节点。达到上限仍未通过时走橙色出口。
+              单一上游拆分且有完整正文和依赖时，按 parts
+              编号局部返工并更新依赖方；未指定时整体重做。
             </p>
           )}
           <p>演示模式首轮固定退回第一个上游，第二轮固定通过。</p>
@@ -87,18 +90,23 @@ export function OutputSettings({
               value={step.format ?? "text"}
               onChange={(e) =>
                 update({
-                  split: e.target.value === "artifact" ? undefined : step.split,
+                  split: e.target.value !== "text" ? undefined : step.split,
                   reviewChars:
-                    e.target.value === "artifact"
-                      ? undefined
-                      : step.reviewChars,
+                    e.target.value !== "text" ? undefined : step.reviewChars,
                   format:
-                    e.target.value === "artifact" ? "artifact" : undefined,
+                    e.target.value === "artifact"
+                      ? "artifact"
+                      : e.target.value === "contract"
+                        ? "contract"
+                        : undefined,
                 })
               }
             >
               <option value="text">自动 · 文本或源码审查引用</option>
               <option value="artifact">结构化 JSON · 摘要和要点</option>
+              {step.role === "plan" && (
+                <option value="contract">共享接口契约 · JSON</option>
+              )}
             </select>
           </label>
           {canSplit(step) && (
@@ -146,7 +154,12 @@ export function OutputSettings({
               </p>
             </>
           )}
-          {step.format && (
+          {step.format === "contract" && (
+            <p>
+              仅用于需求分析起点。服务端校验接口、对象、枚举和规则。所有有效下游共享同一份契约，包括不同模型配置。可在紧随其后的人工审批中修订。
+            </p>
+          )}
+          {step.format === "artifact" && (
             <p>
               模型必须提供 summary 字符串和非空 items
               字符串数组。结构化节点只接收上下文和上游数据，不直接读取文件。
@@ -201,9 +214,16 @@ export function RoundResults({
       {events.map((event, i) => {
         if (event.split?.phase !== "plan") return null;
         const tasks = event.split.plan.tasks;
+        const revision = event.split.revision;
         return (
           <section className="split-results" key={"plan-" + i}>
             <strong>第 {event.round ?? 1} 轮 · 拆分计划</strong>
+            {revision && (
+              <p>
+                局部返工 · 指定第 {revision.requested.join("、")}{" "}
+                项，含依赖方共重做 {revision.rebuild.length} 项。
+              </p>
+            )}
             {tasks.map((item, index) => {
               const part = events.find(
                 (e) =>
@@ -215,7 +235,15 @@ export function RoundResults({
                 <details key={index}>
                   <summary>
                     {index + 1}. {item.title}
-                    <small>{part ? "已保存" : "待完成"}</small>
+                    <small>
+                      {part?.phase === "part" && part.reusedFrom
+                        ? "复用第 " + part.reusedFrom + " 轮"
+                        : part
+                          ? "已保存"
+                          : revision?.rebuild.includes(index + 1)
+                            ? "待返工"
+                            : "待完成"}
+                    </small>
                   </summary>
                   <p>{item.scope}</p>
                   <small>
@@ -270,8 +298,16 @@ export function RoundResults({
                           )
                           .join("、")
                       : "全部有效上游"}
+                    {!!reason.parts?.length &&
+                      " · 指定子任务 " + reason.parts.join("、")}
                   </small>
                 )}
+              </div>
+            ) : e.contract ? (
+              <div className="contract-result">
+                {e.approval && <p>{e.text}</p>}
+                <b>{e.approval ? "审批修订版" : "共享接口契约"}</b>
+                <ContractView contract={e.contract} />
               </div>
             ) : e.artifact ? (
               <>
@@ -297,10 +333,12 @@ export function RoundResults({
                 <pre>{e.text}</pre>
               </>
             )}
-            {(e.artifact || reason) && (
+            {(e.artifact || e.contract || reason) && (
               <details className="json-view">
                 <summary>查看 JSON</summary>
-                <pre>{JSON.stringify(e.artifact ?? reason, null, 2)}</pre>
+                <pre>
+                  {JSON.stringify(e.contract ?? e.artifact ?? reason, null, 2)}
+                </pre>
               </details>
             )}
           </>
@@ -320,6 +358,10 @@ export function RoundResults({
                 <summary>
                   代码抽查 · {e.reviewCoverage.syntax.checked} 段 ·{" "}
                   {e.reviewCoverage.syntax.issues.length} 处语法提示
+                  {!!e.reviewCoverage.syntax.contractDrift?.length &&
+                    " · " +
+                      e.reviewCoverage.syntax.contractDrift.length +
+                      " 处与共享契约不同"}
                   {e.reviewCoverage.syntax.contractDifferences?.length
                     ? " · " +
                       e.reviewCoverage.syntax.contractDifferences.length +
@@ -339,6 +381,14 @@ export function RoundResults({
                       : issue.kind === "syntax"
                         ? "语法错误或不完整示例"
                         : "解析器未能检查"}
+                  </p>
+                ))}
+                {e.reviewCoverage.syntax.contractDrift?.map((d, j) => (
+                  <p key={"drift-" + j}>
+                    {flow.steps.find((s) => s.id === d.nodeId)?.label} · 第{" "}
+                    {d.round} 轮 · 第 {d.part} 项第 {d.line} 行 · {d.name} 的
+                    {d.kind === "union" ? "枚举值" : "数组或对象结构"}
+                    与共享契约不同，请核对接口转换。
                   </p>
                 ))}
                 {e.reviewCoverage.syntax.contractDifferences?.map(

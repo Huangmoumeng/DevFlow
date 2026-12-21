@@ -19,8 +19,12 @@ import { executeSplit, type SplitContext } from "./split.ts";
 import { generateStructured } from "./structured.ts";
 import { evidenceIndex, type Evidence } from "./evidence.ts";
 import { inspectSnippets } from "./snippets.ts";
+import type { Contract } from "../shared/contract.ts";
 
 export type AgentContext = {
+  auditOutlines?: string[];
+  contract?: Contract;
+  partCount?: number;
   snippetChecks?: ReturnType<typeof inspectSnippets>;
   evidence?: Evidence[];
   repair?: { issue: string; previous: string };
@@ -82,7 +86,7 @@ export async function execute(
 ) {
   const parents = validateGraph(flow);
   const evidence = evidenceIndex(history);
-  // A truncated split should not discard an already paid, in-flight sibling.
+  // A truncated split or gate should not discard an already paid, in-flight sibling.
   // Let that call checkpoint, but never start a new part or descendant.
   let draining: ExecutionFailure | undefined;
   const beforeCall = () => {
@@ -117,6 +121,7 @@ export async function execute(
     results: Outputs,
     round = 1,
     feedback?: string,
+    requested?: number[],
   ): Promise<RunEvent> {
     signal.throwIfAborted();
     beforeCall();
@@ -139,24 +144,36 @@ export async function execute(
         ids.map((id) => [id, steps.get(id)!.label]),
       );
     }
-    if (step.includeAncestors) {
+    if (
+      step.includeAncestors ||
+      flow.steps.some((s) => s.format === "contract")
+    ) {
       const visible = new Set(ids);
       for (const id of visible) {
         for (const parent of inputsFor(flow, steps.get(id)!, results).ids)
           visible.add(parent);
       }
-      context.ancestors = Object.fromEntries(
-        [...visible].map((id) => {
-          const e = results[id];
-          return [
-            id,
-            {
-              label: steps.get(id)!.label,
-              output: e.artifact ?? e.decision ?? e.text!,
-            },
-          ];
-        }),
-      );
+      const contracts = [...visible]
+        .map((id) => results[id])
+        .filter((e) => e.contract);
+      context.contract = (contracts.find((e) => e.approval) ?? contracts[0])
+        ?.contract;
+      if (step.includeAncestors)
+        context.ancestors = Object.fromEntries(
+          [...visible].map((id) => {
+            const e = results[id];
+            return [
+              id,
+              {
+                label: steps.get(id)!.label,
+                output:
+                  e.contract && !e.approval
+                    ? "见 context.contract"
+                    : (e.artifact ?? e.decision ?? e.text!),
+              },
+            ];
+          }),
+        );
     }
     const review =
       (step.role === "condition" ||
@@ -182,14 +199,52 @@ export async function execute(
         : undefined;
     if (review) {
       context.evidence = review.evidence;
-      const checks = inspectSnippets(review.evidence);
+      // When every implementation is present, ancillary pass-branch tests
+      // and docs need only an index for a contract-focused cross review.
+      if (
+        step.role === "review" &&
+        context.contract &&
+        review.coverage.full === review.coverage.parts
+      ) {
+        const outlines = ids.filter(
+          (id) =>
+            ["test", "docs"].includes(steps.get(id)!.role) &&
+            flow.links.some(
+              (link) =>
+                link.target === id &&
+                link.branch === "pass" &&
+                results[link.source]?.branch === "pass",
+            ),
+        );
+        if (outlines.length) context.auditOutlines = outlines;
+      }
+      if (
+        step.role === "condition" &&
+        ids.length === 1 &&
+        round <= (step.maxRevisions ?? 0)
+      ) {
+        const plan = evidence.planFor(ids[0], results[ids[0]].round ?? 1);
+        if (
+          plan &&
+          plan.tasks.length > 1 &&
+          plan.tasks.every((t) => t.dependsOn !== undefined) &&
+          review.coverage.full === plan.tasks.length
+        )
+          context.partCount = plan.tasks.length;
+      }
+      const checks = inspectSnippets(review.evidence, context.contract);
       if (checks) {
         context.snippetChecks = checks;
         review.coverage.syntax = checks;
       }
     }
     const upstream = Object.fromEntries(
-      ids.map((id) => [id, results[id].text!]),
+      ids.map((id) => [
+        id,
+        results[id].contract && !results[id].approval
+          ? "见 context.contract"
+          : results[id].text!,
+      ]),
     );
     const identity = {
       id: step.id,
@@ -200,6 +255,10 @@ export async function execute(
     if (limit && splitRole(step) && modelWork(step))
       return executeSplit({
         beforeCall,
+        requested,
+        previousPlan: feedback
+          ? evidence.planFor(step.id, results[step.id]?.round ?? 1)
+          : undefined,
         previousParts: feedback
           ? evidence.partsFor(step.id, results[step.id]?.round ?? 1)
           : [],
@@ -247,6 +306,13 @@ export async function execute(
           ...(review ? { reviewCoverage: review.coverage } : {}),
           branch,
           text: JSON.stringify(decision),
+          extracted: output.extracted,
+        };
+      } else if (output.kind === "contract") {
+        event = {
+          ...done,
+          contract: output.contract,
+          text: JSON.stringify(output.contract),
           extracted: output.extracted,
         };
       } else if (output.kind === "artifact") {
@@ -333,6 +399,7 @@ export async function execute(
           { ...results, ...changes },
           i + 1,
           feedback,
+          decision.decision.parts,
         );
       }
       decision = await invoke(
@@ -359,7 +426,8 @@ export async function execute(
             flow.execution?.splitLimit &&
             error.nodeId &&
             steps.has(error.nodeId) &&
-            splitRole(steps.get(error.nodeId)!)
+            (splitRole(steps.get(error.nodeId)!) ||
+              steps.get(error.nodeId)!.role === "condition")
           ) {
             draining ??= error;
             return { results: {} };

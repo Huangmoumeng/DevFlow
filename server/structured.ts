@@ -1,4 +1,9 @@
-import type { z } from "zod";
+import { z } from "zod";
+import {
+  contractSchema,
+  contractShape,
+  contractIssue,
+} from "../shared/contract.ts";
 import {
   artifactSchema,
   decisionSchema,
@@ -15,7 +20,7 @@ import type { AgentContext } from "./runtime.ts";
 import type { Agent } from "./engine.ts";
 import { classifyFailure, ExecutionFailure } from "./failures.ts";
 
-type Kind = "artifact" | "decision" | "plan";
+type Kind = "artifact" | "decision" | "plan" | "contract";
 
 // Keep the wire schema small for compatible servers. Local Zod and graph
 // validation remain authoritative, including lengths, targets and uniqueness.
@@ -29,7 +34,9 @@ function object(properties: Record<string, unknown>) {
 }
 const string = { type: "string" };
 const strings = { type: "array", items: string };
+const { $schema: _dialect, ...contractWire } = z.toJSONSchema(contractShape);
 const schemas = {
+  contract: contractWire,
   artifact: object({ summary: string, items: strings }),
   decision: object({
     passed: { type: "boolean" },
@@ -47,13 +54,21 @@ const schemas = {
     },
   }),
 };
-export function responseFormat(kind: Kind) {
+export function responseFormat(kind: Kind | "revision") {
   return {
     type: "json_schema" as const,
     json_schema: {
       name: "devflow_" + kind,
       strict: true,
-      schema: schemas[kind],
+      schema:
+        kind === "revision"
+          ? object({
+              passed: { type: "boolean" },
+              feedback: string,
+              targets: strings,
+              parts: { type: "array", items: { type: "integer" } },
+            })
+          : schemas[kind],
     },
   };
 }
@@ -103,7 +118,7 @@ function issueText(issue: z.core.$ZodIssue, kind: Kind) {
     case "custom":
       return kind === "plan"
         ? "tasks 的标题不能重复"
-        : "passed 为 true 时 targets 必须为空";
+        : "passed 为 true 时 targets 和 parts 必须为空";
     default:
       return path + " 的格式不正确";
   }
@@ -147,6 +162,12 @@ function decode(text: string, kind: Kind) {
 }
 
 function validate(kind: Kind, raw: unknown, context: AgentContext) {
+  if (kind === "contract") {
+    const result = contractSchema.safeParse(raw);
+    if (!result.success)
+      throw new Invalid(contractIssue(result.error.issues[0]));
+    return { kind, contract: result.data } as const;
+  }
   if (kind === "plan" && context.split?.phase === "plan") {
     const result = planSchema.safeParse(raw);
     if (!result.success)
@@ -160,6 +181,16 @@ function validate(kind: Kind, raw: unknown, context: AgentContext) {
     if (!result.success)
       throw new Invalid(issueText(result.error.issues[0], kind));
     const targets = result.data.targets ?? [];
+    const parts = result.data.parts ?? [];
+    if (
+      parts.length &&
+      (!context.partCount ||
+        parts.some((p) => p > context.partCount!) ||
+        new Set(parts).size !== parts.length)
+    )
+      throw new Invalid(
+        "parts 只能填写当前上游可修改的子任务编号，从 1 开始且不能重复，无法定位时填 []",
+      );
     for (const [i, id] of targets.entries()) {
       if (!Object.hasOwn(context.candidates ?? {}, id))
         throw new Invalid("targets[" + i + "] 必须是本轮有效直接上游的节点 ID");
@@ -202,7 +233,9 @@ export async function generateStructured({
       ? "plan"
       : step.role === "condition"
         ? "decision"
-        : "artifact";
+        : step.format === "contract"
+          ? "contract"
+          : "artifact";
   const limit = Math.min(maxRepairs, settings.repairLimit ?? maxRepairs);
   const round =
     context.round > 1 || kind === "decision" ? context.round : undefined;

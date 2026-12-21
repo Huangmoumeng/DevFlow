@@ -383,6 +383,19 @@ export function createApp(env: NodeJS.ProcessEnv = process.env) {
       }
       if (decision) {
         const { nodeId, choice, comment } = decision;
+        if (
+          decision.contract &&
+          !run.flow.links.some(
+            (l) =>
+              l.target === nodeId &&
+              run.events.some(
+                (e) => e.id === l.source && e.contract && !e.approval,
+              ),
+          )
+        )
+          return res
+            .status(400)
+            .json({ error: "只能在共享接口契约的直接审批节点修订契约" });
         const source = run.flow.links.find((l) => l.target === nodeId)?.source;
         const call = run.events.findLast(
           (e) => e.id === source && e.type === "done",
@@ -390,6 +403,7 @@ export function createApp(env: NodeJS.ProcessEnv = process.env) {
         run.events.push({
           type: "done",
           id: nodeId,
+          ...(decision.contract ? { contract: decision.contract } : {}),
           approval: {
             choice,
             comment,

@@ -83,8 +83,14 @@ function sample(text: string, limit: number, query: Set<string>) {
 // Per execution only. Rebuild the index from checkpointed split events on resume.
 // A completed parent's own round is authoritative, even for targeted revisions.
 export function evidenceIndex(history: readonly RunEvent[]) {
+  const plans = new Map<
+    string,
+    Extract<NonNullable<RunEvent["split"]>, { phase: "plan" }>["plan"]
+  >();
   const outputs = new Map<string, Map<number, string>>();
   function record(e: RunEvent) {
+    if (e.type === "split" && e.split?.phase === "plan")
+      plans.set(e.id + ":" + (e.round ?? 1), e.split.plan);
     if (e.type !== "split" || e.split?.phase !== "part") return;
     const key = e.id + ":" + (e.round ?? 1);
     let parts = outputs.get(key);
@@ -131,7 +137,12 @@ export function evidenceIndex(history: readonly RunEvent[]) {
         }))
       : [];
   }
-  return { record, select, partsFor };
+  return {
+    record,
+    select,
+    partsFor,
+    planFor: (id: string, round: number) => plans.get(id + ":" + round),
+  };
 }
 
 export function selectEvidence(

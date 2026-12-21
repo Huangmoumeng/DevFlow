@@ -43,11 +43,22 @@ export const planSchema = z
   );
 export type Plan = z.infer<typeof planSchema>;
 export const splitEventSchema = z.discriminatedUnion("phase", [
-  z.object({ phase: z.literal("plan"), plan: planSchema }),
+  z.object({
+    phase: z.literal("plan"),
+    plan: planSchema,
+    revision: z
+      .object({
+        fromRound: z.number().int().positive(),
+        requested: z.array(z.number().int().positive()).min(1),
+        rebuild: z.array(z.number().int().positive()).min(1),
+      })
+      .optional(),
+  }),
   z.object({
     phase: z.literal("part"),
     index: z.number().int().nonnegative(),
     output: z.string().min(1),
+    reusedFrom: z.number().int().positive().optional(),
   }),
 ]);
 

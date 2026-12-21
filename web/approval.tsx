@@ -1,4 +1,6 @@
+import { ContractView } from "./contract";
 import { useState } from "react";
+import { contractSchema, contractIssue } from "../shared/contract";
 import { ClipboardCheck, Check, X, History } from "lucide-react";
 import {
   pendingApproval,
@@ -19,6 +21,7 @@ export function ApprovalPanel({
   submit: (input: Approval) => void;
 }) {
   const [comment, setComment] = useState("");
+  const [draft, setDraft] = useState<string>();
   const step = pendingApproval(run);
   if (!step) return null;
   const inputs = run.flow.links
@@ -38,6 +41,22 @@ export function ApprovalPanel({
         },
       ];
     });
+  const contract = inputs.find((i) => i.event.contract && !i.event.approval)
+    ?.event.contract;
+  const parsed = (() => {
+    if (!contract || draft === undefined) return;
+    try {
+      return contractSchema.safeParse(JSON.parse(draft));
+    } catch {
+      return null;
+    }
+  })();
+  const issue =
+    parsed === null
+      ? "请输入有效的 JSON"
+      : parsed && !parsed.success
+        ? contractIssue(parsed.error.issues[0])
+        : undefined;
   return (
     <div className="approval-box">
       <h3>
@@ -85,14 +104,44 @@ export function ApprovalPanel({
             <summary>
               核对{label} · 第 {event.round ?? 1} 轮
             </summary>
-            <pre>
-              {event.artifact
-                ? [event.artifact.summary, ...event.artifact.items].join("\n")
-                : event.text}
-            </pre>
+            {event.contract ? (
+              <ContractView contract={event.contract} />
+            ) : (
+              <pre>
+                {event.artifact
+                  ? [event.artifact.summary, ...event.artifact.items].join("\n")
+                  : event.text}
+              </pre>
+            )}
           </details>
         ),
       )}
+      {contract && (
+        <details className="contract-editor">
+          <summary>
+            修订共享接口契约 · {contract.endpoints.length} 个接口
+          </summary>
+          <p>
+            通过后所有下游均按此版本执行，包括使用其他模型的节点。变更字段或权限时请直接修改
+            JSON，审批意见只作补充。
+          </p>
+          <textarea
+            aria-label="共享契约 JSON"
+            rows={12}
+            disabled={locked}
+            spellCheck={false}
+            value={draft ?? JSON.stringify(contract, null, 2)}
+            onChange={(e) => setDraft(e.target.value)}
+          />
+          <button
+            disabled={locked || draft === undefined}
+            onClick={() => setDraft(undefined)}
+          >
+            恢复原契约
+          </button>
+        </details>
+      )}
+      {issue && <p role="alert">{issue}</p>}
       {!!run.checkpoint?.files?.length && (
         <p>
           继续前请在配置中重新选择原文件。
@@ -112,8 +161,14 @@ export function ApprovalPanel({
       <div className="decision-actions">
         <button
           className="primary"
-          disabled={locked}
-          onClick={() => submit({ choice: "approve", comment: comment.trim() })}
+          disabled={locked || !!issue}
+          onClick={() =>
+            submit({
+              choice: "approve",
+              comment: comment.trim(),
+              contract: parsed?.success ? parsed.data : undefined,
+            })
+          }
         >
           <Check />
           通过并继续

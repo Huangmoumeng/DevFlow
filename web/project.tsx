@@ -197,7 +197,8 @@ export function ProjectStart({
           </button>
         </details>
         <p>
-          沿用模型思考设置。前端 {preset.development.toLocaleString()}、后端{" "}
+          沿用模型思考设置。契约 {preset.contract.toLocaleString()}、前端{" "}
+          {preset.development.toLocaleString()}、后端{" "}
           {preset.backend.toLocaleString()}、验收{" "}
           {preset.review.toLocaleString()} Token / 次。
           {preset.parts > 0 && <>每端最多拆 {preset.parts} 项。</>}{" "}
@@ -206,8 +207,8 @@ export function ProjectStart({
             : "本地演示不调用模型，可在「模型设置」添加模型。"}
         </p>
         <p>
-          将替换当前画布，不自动覆盖已保存的草稿。
-          {mode !== "quick" && "接口契约生成后需要确认，才会继续开发。"}
+          将替换当前画布，不自动覆盖已保存的草稿。 共享契约传给所有下游模型。
+          {mode !== "quick" && "审批时可修订，确认后继续开发。"}
           交付包括方案和代码片段。
         </p>
         {error && <p role="alert">{error}</p>}

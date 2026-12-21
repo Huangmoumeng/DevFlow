@@ -24,8 +24,57 @@ import { catalogSchema } from "../shared/models.ts";
 import { feedbackFlow, templates, toolFlow } from "../shared/templates.ts";
 import { replaceStep } from "../shared/replace.ts";
 import type { AgentContext } from "./runtime.ts";
+import { demoContract } from "../shared/contract.ts";
+import { buildProject } from "../shared/project.ts";
 
 const flow = { task: "API test", steps: [example.steps[0]], links: [] };
+
+test("contract review sends implementation evidence and outlines without overwriting test or documentation results", async (t) => {
+  const job = buildProject("standard", "test");
+  let audit = "",
+    summary = "";
+  const api = await setup(t, async (req, res) => {
+    let raw = "";
+    for await (const data of req) raw += data;
+    const { messages } = JSON.parse(raw);
+    const input = JSON.parse(messages.at(-1).content);
+    const role = messages[0].content.split("团队的")[1].split("。")[0];
+    if (role === "接口契约") return reply(res, JSON.stringify(demoContract));
+    if (role.endsWith("需求分析"))
+      return reply(res, JSON.stringify({ summary: "ok", items: ["scope"] }));
+    if (input.context.split?.phase === "plan")
+      return reply(
+        res,
+        JSON.stringify({ tasks: [{ title: "a", scope: "a", dependsOn: [] }] }),
+      );
+    if (input.context.split)
+      return reply(res, "摘要：ok\nimplementation-sample");
+    if (role.endsWith("验收"))
+      return reply(res, JSON.stringify({ passed: true, feedback: "ok" }));
+    if (role === "代码审查") audit = JSON.stringify(input);
+    if (role === "交付汇总") summary = JSON.stringify(input);
+    reply(
+      res,
+      role.endsWith("测试设计") || role.endsWith("文档编写")
+        ? "## test-outline\nfull-regression-suite"
+        : "ok",
+    );
+  });
+  const start = await readRun(await api.request("runs", "POST", job));
+  assert.equal(start.terminal.type, "paused");
+  const [saved] = await api.history();
+  const events = await savedEvents(
+    await api.request("runs/" + saved.id + "/approval", "POST", approve(saved)),
+  );
+  assert.match(audit, /implementation-sample/);
+  assert.match(audit, /test-outline/);
+  assert.doesNotMatch(audit, /full-regression-suite/);
+  assert.match(summary, /full-regression-suite/);
+  assert.equal(
+    events.filter((e) => e.text?.includes("full-regression-suite")).length,
+    3,
+  );
+});
 
 test("expanded full stack draft persists and both design gates join after approval and restart", async (t) => {
   const template = (name: string) =>
@@ -326,6 +375,47 @@ function approve(run: Run) {
     comment: "保留 403 用例",
   };
 }
+test("contract repair and approval survive restart, SSE replay and downstream model requests", async (t) => {
+  const sent: AgentContext[] = [];
+  const api = await setup(t, async (req, res) => {
+    let data = "";
+    for await (const chunk of req) data += chunk;
+    const body = JSON.parse(data);
+    const input = JSON.parse(body.messages.at(-1).content);
+    sent.push(input.context);
+    if (sent.length === 1)
+      return reply(res, JSON.stringify({ ...demoContract, objects: [] }));
+    if (sent.length === 2) return reply(res, JSON.stringify(demoContract));
+    reply(res, JSON.stringify({ summary: "done", items: ["ok"] }));
+  });
+  const job = structuredClone(approvalFlow);
+  job.steps[0].format = "contract";
+  const paused = await readRun(await api.request("runs", "POST", job));
+  assert.equal(paused.terminal.type, "paused");
+  assert.ok(sent[1].repair?.issue.includes("objects"));
+  const [saved] = await api.history();
+  await api.restart();
+  const path = "runs/" + saved.id;
+  const post = (contract: unknown) =>
+    api.request(path + "/approval", "POST", { ...approve(saved), contract });
+  await assertApiError(await post({ ...demoContract, enums: [] }), 400);
+  const contract = { ...demoContract, summary: "approved revision" };
+  const events = await savedEvents(await post(contract));
+  assert.deepEqual(events[0].contract, contract);
+  assert.equal(sent.length, 4);
+  for (const ctx of sent.slice(2)) assert.deepEqual(ctx.contract, contract);
+  await api.restart();
+  assert.deepEqual(
+    (await savedEvents(await api.request(path + "/events?attempt=2")))[0]
+      .contract,
+    contract,
+  );
+  const [done] = await api.history();
+  assert.deepEqual(
+    done.events.filter((e) => e.contract).map((e) => e.contract),
+    [demoContract, contract],
+  );
+});
 test("approval persists across restart, releases the worker and disallows stale or duplicate decisions", async (t) => {
   const requests: string[] = [];
   const api = await setup(t, async (req, res) => {
@@ -361,6 +451,7 @@ test("approval persists across restart, releases the worker and disallows stale 
   await assertApiError(await post({ attempt: 2 }), 409);
   await assertApiError(await post({ choice: "reject", comment: " " }), 400);
   await assertApiError(await post({ flow }), 400);
+  await assertApiError(await post({ contract: demoContract }), 400);
   const results = await Promise.all([post(), post()]);
   assert.deepEqual(results.map((r) => r.status).sort(), [200, 409]);
   const events = await savedEvents(results.find((r) => r.status === 200)!);

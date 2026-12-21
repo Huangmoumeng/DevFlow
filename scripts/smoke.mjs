@@ -920,8 +920,47 @@ try {
   await page.getByText("已暂停并保存 · 可在历史中审批").waitFor();
   assert.equal(await page.getByText(/当前画布与快照不同/).count(), 0);
   await page.locator("aside .usage-total").waitFor();
+  const contractBox = page.locator("aside .contract-editor");
+  await contractBox.locator("summary").click();
+  const contractInput = contractBox.getByLabel("共享契约 JSON");
+  const contractData = JSON.parse(await contractInput.inputValue());
+  const proposal = page
+    .locator("aside .approval-box")
+    .getByText(/核对接口契约/);
+  await proposal.click();
+  for (const [format, label] of [
+    ["json", "导出 JSON"],
+    ["d.ts", "导出 TypeScript 类型"],
+  ]) {
+    const file = page.waitForEvent("download");
+    await page
+      .locator("aside .approval-box")
+      .getByRole("button", { name: label })
+      .click();
+    const download = await file;
+    assert.equal(download.suggestedFilename(), "contract." + format);
+    const text = await readFile(await download.path(), "utf8");
+    if (format === "json") assert.deepEqual(JSON.parse(text), contractData);
+    else assert.ok(text.includes('"GET /api/items": ContractTypes["Item"][]'));
+    await download.delete();
+  }
+  await proposal.click();
+  await contractInput.fill("{}");
+  assert.ok(await page.locator("aside").getByText("通过并继续").isDisabled());
+  await contractBox.getByText("恢复原契约").click();
+  assert.deepEqual(JSON.parse(await contractInput.inputValue()), contractData);
+  await contractInput.fill(
+    JSON.stringify({ ...contractData, summary: "更新后的演示契约" }),
+  );
   await page.locator("aside").getByText("通过并继续").click();
   await page.getByText("续跑完成 · 已更新原记录").waitFor({ timeout: 15000 });
+  assert.equal(
+    await page
+      .locator("aside .contract-result")
+      .getByText("更新后的演示契约")
+      .count(),
+    1,
+  );
   assert.equal(await page.getByText(/当前画布与快照不同/).count(), 0);
   // A model review must ask before sending any source, including repeat runs.
   await page.route("**/api/flow", async (route) => {

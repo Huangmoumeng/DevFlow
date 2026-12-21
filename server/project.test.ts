@@ -11,6 +11,7 @@ import {
 import { execute, type Agent } from "./engine.ts";
 import { ExecutionFailure } from "./failures.ts";
 import { inspectSnippets } from "./snippets.ts";
+import { demoContract } from "../shared/contract.ts";
 import { splitInstruction } from "./split.ts";
 
 test("cross-node string unions compare exact values only in intact typed blocks", () => {
@@ -205,6 +206,7 @@ test("expanded review reads only visible, current same-profile bodies after appr
   api.modelId = crypto.randomUUID();
   const history: RunEvent[] = [];
   const agent: Agent = async (s, t, u, signal, m, ctx) => {
+    if (s.format === "contract") return JSON.stringify(demoContract);
     if (s.format)
       return JSON.stringify({ summary: "contract", items: ["ticket"] });
     if (ctx?.split?.phase === "plan")
