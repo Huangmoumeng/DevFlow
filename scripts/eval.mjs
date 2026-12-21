@@ -1,5 +1,8 @@
 import assert from "node:assert/strict";
-import { once } from "node:events";
+import {
+  listenForTest as makeUrl,
+  stopHttpServer as stop,
+} from "./test-server.ts";
 import { mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { createServer } from "node:http";
 import { tmpdir } from "node:os";
@@ -130,16 +133,6 @@ const manual = options.adjudications
   : {};
 const usedManualIds = new Set();
 
-const makeUrl = async (server) => {
-  server.listen(0, "127.0.0.1");
-  await once(server, "listening");
-  return "http://127.0.0.1:" + server.address().port;
-};
-const stop = (server) =>
-  new Promise((done) => {
-    server.close(done);
-    server.closeAllConnections();
-  });
 async function startStub() {
   const replies = await jsonFile(join(root, "eval", "stub.json"));
   const server = createServer(async (req, res) => {

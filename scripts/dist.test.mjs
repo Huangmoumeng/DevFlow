@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { spawn } from "node:child_process";
-import { once } from "node:events";
+import { startTestProcess, stopTestProcess } from "./test-server.ts";
 import { cp, mkdtemp, rm, stat, writeFile } from "node:fs/promises";
 import { join, resolve } from "node:path";
 import { test } from "node:test";
@@ -11,33 +11,27 @@ test("killing the service mid-run leaves committed nodes available for manual re
   const dir = await mkdtemp(join(root, ".devflow-test-"));
   let server;
   async function stop() {
-    if (!server || server.exitCode !== null || server.signalCode !== null)
-      return;
-    const exit = once(server, "exit");
-    server.kill("SIGKILL");
-    await exit;
+    if (server) await stopTestProcess(server, "SIGKILL");
   }
   t.after(async () => {
     await stop();
     await rm(dir, { recursive: true, force: true });
   });
   async function start() {
-    server = spawn(process.execPath, [join(root, "dist/server/index.js")], {
-      cwd: dir,
-      env: {
-        ...process.env,
-        HOST: "127.0.0.1",
-        PORT: "0",
-        OPENAI_API_KEY: "",
-        DEVFLOW_DATA_DIR: dir,
-      },
-      stdio: ["ignore", "pipe", "inherit"],
-    });
-    const [line] = await once(server.stdout, "data", {
-      signal: AbortSignal.timeout(20000),
-    });
-    const url = String(line).match(/http:\/\/127\.0\.0\.1:\d+/)?.[0];
-    assert.ok(url);
+    const { child, url } = await startTestProcess(() =>
+      spawn(process.execPath, [join(root, "dist/server/index.js")], {
+        cwd: dir,
+        env: {
+          ...process.env,
+          HOST: "127.0.0.1",
+          PORT: "0",
+          OPENAI_API_KEY: "",
+          DEVFLOW_DATA_DIR: dir,
+        },
+        stdio: ["ignore", "pipe", "inherit"],
+      }),
+    );
+    server = child;
     return (path, body) =>
       fetch(url + "/api/" + path, {
         signal: AbortSignal.timeout(10000),
@@ -85,21 +79,14 @@ test("compiled service starts outside the project with only dist and installed d
   const env = { ...process.env };
   for (const key of ["HOST", "PORT", "DEVFLOW_DATA_DIR", "OPENAI_API_KEY"])
     delete env[key];
-  const server = spawn(process.execPath, [join(dir, "dist/server/index.js")], {
-    cwd: join(dir, "dist"),
-    env,
-    stdio: ["ignore", "pipe", "inherit"],
-  });
-  const exit = once(server, "exit");
+  const { child, url } = await startTestProcess(() =>
+    spawn(process.execPath, [join(dir, "dist/server/index.js")], {
+      cwd: join(dir, "dist"),
+      env,
+      stdio: ["ignore", "pipe", "inherit"],
+    }),
+  );
   try {
-    const [line] = await Promise.race([
-      once(server.stdout, "data", { signal: AbortSignal.timeout(20000) }),
-      exit.then(() => {
-        throw Error("Compiled service exited before listening");
-      }),
-    ]);
-    const url = String(line).match(/http:\/\/127\.0\.0\.1:\d+/)?.[0];
-    assert.ok(url);
     const get = (path) =>
       fetch(url + path, { signal: AbortSignal.timeout(5000) });
     const index = await get("/");
@@ -165,7 +152,6 @@ test("compiled service starts outside the project with only dist and installed d
     assert.match(done, /"text":"42"/);
     assert.match(done, /"type":"saved"/);
   } finally {
-    if (server.exitCode === null) server.kill();
-    await exit;
+    await stopTestProcess(child);
   }
 });

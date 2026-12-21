@@ -5,34 +5,37 @@ import { DatabaseSync } from "node:sqlite";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import assert from "node:assert/strict";
-import { once } from "node:events";
+import {
+  listenForTest,
+  startTestProcess,
+  stopHttpServer,
+  stopTestProcess,
+} from "./test-server.ts";
 import { createServer } from "node:http";
 import { execFileSync } from "node:child_process";
 
 const dir = await mkdtemp(join(tmpdir(), "devflow-smoke-"));
-const server = spawn(
-  process.execPath,
-  [resolve(import.meta.dirname, "../dist/server/index.js")],
-  {
-    cwd: dir,
-    env: {
-      ...process.env,
-      HOST: "127.0.0.1",
-      PORT: "0",
-      OPENAI_API_KEY: "",
-      DEVFLOW_DATA_DIR: dir,
-    },
-    stdio: ["ignore", "pipe", "inherit"],
-  },
-);
+let server;
 let browser;
 try {
-  const [line] = await Promise.race([
-    once(server.stdout, "data"),
-    once(server, "exit").then(() => {
-      throw Error("API failed to start");
-    }),
-  ]);
+  const { child, url } = await startTestProcess(() =>
+    spawn(
+      process.execPath,
+      [resolve(import.meta.dirname, "../dist/server/index.js")],
+      {
+        cwd: dir,
+        env: {
+          ...process.env,
+          HOST: "127.0.0.1",
+          PORT: "0",
+          OPENAI_API_KEY: "",
+          DEVFLOW_DATA_DIR: dir,
+        },
+        stdio: ["ignore", "pipe", "inherit"],
+      },
+    ),
+  );
+  server = child;
   browser = await chromium.launch({
     channel: process.env.BROWSER_CHANNEL || "msedge",
     headless: true,
@@ -43,8 +46,6 @@ try {
   page.setDefaultTimeout(6000);
   const errors = [];
   page.on("pageerror", (e) => errors.push(e.message));
-  const url = String(line).match(/http:\/\/127\.0\.0\.1:\d+/)?.[0];
-  assert.ok(url);
   await page.goto(url);
   await page.getByText("演示模式").waitFor();
   await page.waitForTimeout(450);
@@ -774,17 +775,14 @@ try {
       }),
     );
   });
-  provider.listen(0, "127.0.0.1");
-  await once(provider, "listening");
+  const providerUrl = await listenForTest(provider);
   try {
     page.once("dialog", (d) => d.accept());
     await page.getByLabel("恢复示例").click();
     await page.getByLabel("前端开发的模型").selectOption("add");
     await settings.getByLabel("显示名称").fill("输出测试");
     await settings.getByLabel("模型 ID").fill("deepseek-flash");
-    await settings
-      .getByLabel(/接口地址/)
-      .fill("http://127.0.0.1:" + provider.address().port + "/v1");
+    await settings.getByLabel(/接口地址/).fill(providerUrl + "/v1");
     await settings.getByLabel("API Key").fill("fixture-only");
     await settings.getByLabel("模型最大输出 Token").fill("4800");
     await settings
@@ -851,8 +849,7 @@ try {
       .waitFor();
     assert.deepEqual(limits.slice(2), [1600, 1600, 1600, 1600]);
   } finally {
-    provider.close();
-    provider.closeAllConnections();
+    await stopHttpServer(provider);
   }
   await page.getByText("配置", { exact: true }).click();
   await opener.click();
@@ -1017,10 +1014,6 @@ try {
   );
 } finally {
   await browser?.close();
-  if (server.exitCode === null) {
-    const stopped = once(server, "exit");
-    server.kill();
-    await stopped;
-  }
+  if (server) await stopTestProcess(server);
   await rm(dir, { recursive: true, force: true });
 }

@@ -1,4 +1,5 @@
 import assert from "node:assert/strict";
+import { listenForTest, stopHttpServer } from "../scripts/test-server.ts";
 import { once } from "node:events";
 import { mkdtempSync, rmSync } from "node:fs";
 import {
@@ -667,30 +668,10 @@ test("round checkpoints survive restart and SSE replays the decision, latest art
   assert.equal(calls.length, 8);
 });
 
-// Windows can allocate low ephemeral ports that fetch refuses to use.
-// Ask the OS for a new listener before handing such a URL to a test.
-const blockedTestPorts = new Set([
-  1719, 1720, 1723, 2049, 3659, 4045, 4190, 5060, 5061, 6000, 6566, 6665, 6666,
-  6667, 6668, 6669, 6679, 6697, 10080,
-]);
 async function listen(handler: RequestListener) {
   const server = createServer(handler);
-  async function stop() {
-    const closed = once(server, "close");
-    server.close();
-    server.closeAllConnections();
-    await closed;
-  }
-  for (let i = 0; i < 10; i++) {
-    server.listen(0, "127.0.0.1");
-    await once(server, "listening");
-    const address = server.address();
-    assert.ok(address && typeof address !== "string");
-    if (!blockedTestPorts.has(address.port))
-      return { url: "http://127.0.0.1:" + address.port, stop };
-    await stop();
-  }
-  throw Error("Could not allocate a local test port");
+  const url = await listenForTest(server);
+  return { url, stop: () => stopHttpServer(server) };
 }
 
 async function setup(

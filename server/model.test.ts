@@ -1,5 +1,5 @@
 import { createServer } from "node:http";
-import { once } from "node:events";
+import { listenForTest, stopHttpServer } from "../scripts/test-server.ts";
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import { example } from "../shared/flow.ts";
@@ -26,12 +26,9 @@ test("model adapter sends the task and upstream results to a local chat endpoint
       }),
     );
   });
-  server.listen(0, "127.0.0.1");
-  await once(server, "listening");
+  const url = await listenForTest(server);
   try {
-    const address = server.address();
-    assert.ok(address && typeof address !== "string");
-    process.env.OPENAI_BASE_URL = "http://127.0.0.1:" + address.port + "/v1";
+    process.env.OPENAI_BASE_URL = url + "/v1";
     process.env.OPENAI_API_KEY = "test-only";
     process.env.OPENAI_MODEL = "local";
     const run = modelAgent();
@@ -45,6 +42,6 @@ test("model adapter sends the task and upstream results to a local chat endpoint
     assert.match(input, /client draft/);
     assert.match(input, /review this/);
   } finally {
-    server.close();
+    await stopHttpServer(server);
   }
 });
