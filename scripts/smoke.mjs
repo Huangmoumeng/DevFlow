@@ -50,6 +50,26 @@ try {
   await page.waitForTimeout(450);
   if (process.env.SCREENSHOT)
     await page.screenshot({ path: process.env.SCREENSHOT });
+  const opener = page.getByRole("button", { name: "按需求创建全栈项目" });
+  const project = page.getByRole("dialog", { name: "创建全栈项目" });
+  await opener.click();
+  assert.equal(
+    await project
+      .getByRole("button", { name: "完整全栈" })
+      .getAttribute("aria-pressed"),
+    "true",
+  );
+  await project.getByLabel("你想做什么？").fill("客服工单");
+  if (process.env.PROJECT_SCREENSHOT)
+    await project.screenshot({ path: process.env.PROJECT_SCREENSHOT });
+  await project.getByText("生成画布并自定义").click();
+  assert.equal(await page.locator(".card").count(), 15);
+  assert.equal(await page.getByLabel("工作流需求").inputValue(), "客服工单");
+  await page.getByRole("button", { name: "撤销", exact: true }).click();
+  assert.equal(await page.locator(".card").count(), 4);
+  await page.reload();
+  await page.getByText("演示模式").waitFor();
+  await page.waitForTimeout(450);
   // Exercise the settings dialog and inline controls without calling any provider.
   await page.getByRole("button", { name: "模型设置", exact: true }).click();
   const settings = page.getByRole("dialog", { name: "模型设置" });
@@ -777,6 +797,10 @@ try {
       .locator("aside")
       .getByText(/已输出 1600 Token.*其中推理 1100/)
       .waitFor();
+    await page
+      .locator("aside .usage-total")
+      .filter({ hasText: /累计截断 1 次.*前端开发/ })
+      .waitFor();
     await page.getByText("历史", { exact: true }).click();
     await page.locator("article > details > summary").first().click();
     const retry = page.locator("article details[open] .retry-limit").first();
@@ -830,6 +854,75 @@ try {
     provider.close();
     provider.closeAllConnections();
   }
+  await page.getByText("配置", { exact: true }).click();
+  await opener.click();
+  await project.getByLabel("你想做什么？").fill("队列处理");
+  const baseModel = project.getByLabel("项目模型", { exact: true });
+  const outputModel = await page.getByLabel("前端开发的模型").inputValue();
+  assert.ok(outputModel);
+  const openSteps = () => project.locator(".project-models summary").click();
+  const frontModel = project.getByLabel("前端开发 · 模型配置");
+  const backModel = project.getByLabel("后端开发 · 模型配置");
+  await baseModel.selectOption("");
+  await openSteps();
+  assert.equal(await project.locator(".project-steps select").count(), 14);
+  await frontModel.selectOption(outputModel);
+  await project.getByText("创建并运行").waitFor();
+  await backModel.selectOption("");
+  await baseModel.selectOption(outputModel);
+  assert.equal(await backModel.inputValue(), "");
+  await project.getByRole("button", { name: "快速方案" }).click();
+  await openSteps();
+  assert.equal(await project.locator(".project-steps select").count(), 6);
+  assert.equal(await frontModel.inputValue(), "inherit");
+  await project.getByRole("button", { name: "完整全栈" }).click();
+  await openSteps();
+  assert.equal(await frontModel.inputValue(), outputModel);
+  assert.equal(await backModel.inputValue(), "");
+  await project.getByText("生成画布并自定义").click();
+  assert.equal(
+    await page.getByLabel("前端开发的模型").inputValue(),
+    outputModel,
+  );
+  assert.equal(await page.getByLabel("后端开发的模型").inputValue(), "");
+  await opener.click();
+  await baseModel.selectOption("");
+  if (!(await frontModel.isVisible())) await openSteps();
+  await frontModel.selectOption(outputModel);
+  await project.getByText("全部恢复跟随").click();
+  assert.equal(await frontModel.inputValue(), "inherit");
+  await backModel.selectOption(outputModel);
+  let projectRequest;
+  await page.route(
+    "**/api/runs",
+    async (route) => {
+      projectRequest = route.request().postDataJSON();
+      await route.fulfill({ status: 403, json: { error: "已拦截分配测试" } });
+    },
+    { times: 1 },
+  );
+  await project.getByText("创建并运行").click();
+  await page.getByText("已拦截分配测试").waitFor();
+  assert.deepEqual(
+    projectRequest.steps
+      .filter((s) => s.modelId)
+      .map((s) => [s.role, s.modelId]),
+    [["api", outputModel]],
+  );
+  assert.doesNotMatch(
+    JSON.stringify(projectRequest),
+    /apiKey|fixture-only|baseUrl/,
+  );
+  await page.getByText("配置", { exact: true }).click();
+  await opener.click();
+  await baseModel.selectOption("");
+  await project.getByText("创建并演示").click();
+  await page.getByText("已暂停并保存 · 可在历史中审批").waitFor();
+  assert.equal(await page.getByText(/当前画布与快照不同/).count(), 0);
+  await page.locator("aside .usage-total").waitFor();
+  await page.locator("aside").getByText("通过并继续").click();
+  await page.getByText("续跑完成 · 已更新原记录").waitFor({ timeout: 15000 });
+  assert.equal(await page.getByText(/当前画布与快照不同/).count(), 0);
   // A model review must ask before sending any source, including repeat runs.
   await page.route("**/api/flow", async (route) => {
     const response = await route.fetch();

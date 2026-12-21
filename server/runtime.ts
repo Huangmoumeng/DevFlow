@@ -18,8 +18,10 @@ import { executeSplit, type SplitContext } from "./split.ts";
 
 import { generateStructured } from "./structured.ts";
 import { evidenceIndex, type Evidence } from "./evidence.ts";
+import { inspectSnippets } from "./snippets.ts";
 
 export type AgentContext = {
+  snippetChecks?: ReturnType<typeof inspectSnippets>;
   evidence?: Evidence[];
   repair?: { issue: string; previous: string };
   split?: SplitContext;
@@ -80,6 +82,12 @@ export async function execute(
 ) {
   const parents = validateGraph(flow);
   const evidence = evidenceIndex(history);
+  // A truncated split should not discard an already paid, in-flight sibling.
+  // Let that call checkpoint, but never start a new part or descendant.
+  let draining: ExecutionFailure | undefined;
+  const beforeCall = () => {
+    if (draining) throw draining;
+  };
   let waiting: Step | undefined;
   const steps = new Map(flow.steps.map((s) => [s.id, s]));
   async function tool(step: Step, results: Outputs) {
@@ -111,6 +119,7 @@ export async function execute(
     feedback?: string,
   ): Promise<RunEvent> {
     signal.throwIfAborted();
+    beforeCall();
     const cached = cache.get(key(step.id, round));
     if (cached) return cached;
     const { skip, ids } = inputsFor(flow, step, results);
@@ -125,25 +134,7 @@ export async function execute(
       feedback,
       previous: results[step.id]?.text,
     };
-    const review =
-      step.role === "condition" && modelWork(step)
-        ? evidence.select(
-            step,
-            ids.map((id) => steps.get(id)!),
-            results,
-            [
-              flow.task,
-              flow.context,
-              flow.execution?.instructions,
-              step.prompt,
-              feedback,
-            ]
-              .filter(Boolean)
-              .join("\n"),
-          )
-        : undefined;
     if (step.role === "condition") {
-      if (review) context.evidence = review.evidence;
       context.candidates = Object.fromEntries(
         ids.map((id) => [id, steps.get(id)!.label]),
       );
@@ -167,6 +158,36 @@ export async function execute(
         }),
       );
     }
+    const review =
+      (step.role === "condition" ||
+        (step.role === "review" && step.reviewChars !== undefined)) &&
+      modelWork(step)
+        ? evidence.select(
+            step,
+            (step.role === "review" && context.ancestors
+              ? Object.keys(context.ancestors)
+              : ids
+            ).map((id) => steps.get(id)!),
+            results,
+            [
+              flow.task,
+              flow.context,
+              flow.execution?.instructions,
+              step.prompt,
+              feedback,
+            ]
+              .filter(Boolean)
+              .join("\n"),
+          )
+        : undefined;
+    if (review) {
+      context.evidence = review.evidence;
+      const checks = inspectSnippets(review.evidence);
+      if (checks) {
+        context.snippetChecks = checks;
+        review.coverage.syntax = checks;
+      }
+    }
     const upstream = Object.fromEntries(
       ids.map((id) => [id, results[id].text!]),
     );
@@ -178,6 +199,7 @@ export async function execute(
     const limit = flow.execution?.splitLimit;
     if (limit && splitRole(step) && modelWork(step))
       return executeSplit({
+        beforeCall,
         previousParts: feedback
           ? evidence.partsFor(step.id, results[step.id]?.round ?? 1)
           : [],
@@ -198,6 +220,7 @@ export async function execute(
       });
     if (step.format || step.role === "condition") {
       const output = await generateStructured({
+        beforeCall,
         step,
         task: flow.task,
         upstream,
@@ -255,6 +278,9 @@ export async function execute(
         type: "done",
         ...identity,
         ...result,
+        ...(review
+          ? { reviewCoverage: { ...review.coverage, audit: true as const } }
+          : {}),
         ...toolOutput(step, result.text, measured),
       };
     } catch (error) {
@@ -281,7 +307,7 @@ export async function execute(
   async function runStep(step: Step, results: Outputs) {
     // Drain already started siblings. No new task may cross an approval
     // barrier until its human decision has been durably committed.
-    if (waiting) return { results: {} };
+    if (waiting || draining) return { results: {} };
     if (
       step.role === "approval" &&
       !cache.has(key(step.id)) &&
@@ -322,7 +348,25 @@ export async function execute(
   const nodes = Object.fromEntries(
     flow.steps.map((step) => [
       step.id,
-      ({ results }: typeof state.State) => runStep(step, results),
+      async ({ results }: typeof state.State) => {
+        try {
+          return await runStep(step, results);
+        } catch (error) {
+          if (draining && error === draining) return { results: {} };
+          if (
+            error instanceof ExecutionFailure &&
+            error.code === "truncated" &&
+            flow.execution?.splitLimit &&
+            error.nodeId &&
+            steps.has(error.nodeId) &&
+            splitRole(steps.get(error.nodeId)!)
+          ) {
+            draining ??= error;
+            return { results: {} };
+          }
+          throw error;
+        }
+      },
     ]),
   );
   const builder = graph.addNode(nodes);
@@ -340,6 +384,7 @@ export async function execute(
       { signal, maxConcurrency: 4, recursionLimit: flow.steps.length + 2 },
     );
   signal.throwIfAborted();
+  if (draining) throw draining;
   emit(
     waiting
       ? { type: "pause", id: waiting.id, text: waiting.prompt }

@@ -175,6 +175,7 @@ function validate(kind: Kind, raw: unknown, context: AgentContext) {
 }
 
 export async function generateStructured({
+  beforeCall,
   step,
   task,
   upstream,
@@ -185,6 +186,7 @@ export async function generateStructured({
   onMetric,
   settings,
 }: {
+  beforeCall?: () => void;
   step: Step;
   task: string;
   upstream: Record<string, string>;
@@ -207,6 +209,7 @@ export async function generateStructured({
   let repair: AgentContext["repair"];
   for (let attempt = 0; ; attempt++) {
     signal.throwIfAborted();
+    beforeCall?.();
     if (repair)
       emit({
         type: "repair",

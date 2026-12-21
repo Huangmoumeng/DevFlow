@@ -16,6 +16,7 @@ import {
 import { ModelPicker, ModelSettings, type ModelPickerProps } from "./models";
 import { NodeLimit, ResumeButton } from "./output-limit";
 import { ExecutionPanel } from "./execution-settings";
+import { ProjectStart } from "./project";
 import type { Catalog } from "../shared/models";
 import { useEffect, useState } from "react";
 import { createRoot } from "react-dom/client";
@@ -233,6 +234,57 @@ const asEdges = (f: Flow): Edge[] =>
     sourceHandle: branch,
     id: source + "-" + target,
   }));
+function Usage({
+  metrics: m,
+  flow,
+}: {
+  metrics: NonNullable<Run["metrics"]>;
+  flow: Flow;
+}) {
+  const truncated = m.nodes.filter((n) => n.truncated);
+  const reasoning = m.nodes.reduce((n, v) => n + (v.reasoningTokens ?? 0), 0);
+  const partial = m.nodes.some(
+    (n) => n.requests && n.estimatedUsd === undefined,
+  );
+  return (
+    <p className="usage-total">
+      执行 {(m.durationMs / 1000).toFixed(1)} 秒 · {m.requests} 次请求 · 重试{" "}
+      {m.retries} 次
+      {m.measuredResponses > 0 && (
+        <>
+          {" "}
+          <br />
+          输入 {m.inputTokens.toLocaleString()} · 输出{" "}
+          {m.outputTokens.toLocaleString()} Token
+          {reasoning > 0 &&
+            "（含已报告推理 " + reasoning.toLocaleString() + "）"}
+        </>
+      )}
+      {m.requests > m.measuredResponses && " · 部分调用未报告用量"}
+      {m.estimatedUsd !== undefined
+        ? " · 估算 USD " +
+          m.estimatedUsd.toFixed(6) +
+          (partial ? "（仅含已计价节点）" : "")
+        : m.measuredResponses > 0
+          ? " · 未配置单价"
+          : ""}
+      {truncated.length > 0 && (
+        <>
+          <br />
+          累计截断 {truncated.length} 次 ·{" "}
+          {[
+            ...new Set(
+              truncated.map(
+                (n) =>
+                  flow.steps.find((s) => s.id === n.nodeId)?.label ?? n.nodeId,
+              ),
+            ),
+          ].join("、")}
+        </>
+      )}
+    </p>
+  );
+}
 function Studio() {
   const [nodes, setNodes, onNodesChange] = useNodesState(asNodes(example));
   const [edges, setEdges, onEdgesChange] = useEdgesState(asEdges(example));
@@ -253,6 +305,7 @@ function Studio() {
   const [cancelling, setCancelling] = useState(false);
   const [snapshot, setSnapshot] = useState(example);
   const [savedRunId, setSavedRunId] = useState<string>();
+  const [lastMetrics, setLastMetrics] = useState<Run["metrics"]>();
   const [resumed, setResumed] = useState<number | null>(null);
   const [events, setEvents] = useState<RunEvent[]>([]);
   const [notice, say] = useState("");
@@ -386,13 +439,16 @@ function Studio() {
     );
   }
   function signature(f: Flow) {
-    return JSON.stringify([
-      f.task,
-      f.context,
-      f.execution,
-      f.steps,
-      f.links.map((l) => [l.source, l.target, l.branch]),
-    ]);
+    // Server validation and the canvas may serialize the same fields in different orders.
+    return JSON.stringify(f, (_, value) =>
+      value && typeof value === "object" && !Array.isArray(value)
+        ? Object.fromEntries(
+            Object.keys(value)
+              .sort()
+              .map((key) => [key, value[key]]),
+          )
+        : value,
+    );
   }
   function changeCanvas(next: Flow, id: string, message: string) {
     setUndo({ flow, id: active, message, after: signature(next) });
@@ -483,8 +539,9 @@ function Studio() {
     decision?: Approval,
     forkAt?: number,
     outputOverride?: OutputOverride,
+    project?: Flow,
   ) {
-    const target = prior?.flow ?? flow;
+    const target = prior?.flow ?? project ?? flow;
     validateGraph(target);
     if (prior && decision?.choice === "reject") {
       return observe(
@@ -614,6 +671,7 @@ function Studio() {
         : null,
     );
     setSnapshot(target);
+    setLastMetrics(undefined);
     setBusy(true);
     setReconnecting(false);
     setCancelling(false);
@@ -630,6 +688,7 @@ function Studio() {
       if (e.type === "finish") say("执行已完成 · 正在保存运行记录");
     }
     let observedId: string | undefined;
+    let executionFailed = false;
     try {
       await connect(emit, {
         onConnection(sub, retrying) {
@@ -639,14 +698,20 @@ function Studio() {
           setReconnecting(retrying);
           rememberWatch(sub.runId);
         },
-        onTerminal() {
+        onTerminal(failureStage) {
+          executionFailed = failureStage === "execution";
           setSubscription(null);
           if (!paused) rememberWatch();
         },
       });
       setSavedRunId(observedId);
+      if (observedId && !paused) {
+        const finished = await getRun(observedId).catch(() => null);
+        setLastMetrics(finished?.metrics);
+      }
       if (paused && observedId) {
         const saved = await getRun(observedId);
+        setLastMetrics(saved?.metrics);
         if (saved && pendingApproval(saved)) {
           setWaiting(saved);
           say("已暂停并保存 · 可在历史中审批");
@@ -663,6 +728,13 @@ function Studio() {
               : "运行完成 · 结果已存入历史",
       );
     } finally {
+      // A persisted execution failure still incurred cost, possibly on
+      // multiple parallel branches. Never show a stale record on save failure.
+      if (executionFailed && observedId) {
+        const failed = await getRun(observedId).catch(() => null);
+        if (failed?.events.at(-1)?.type === "error")
+          setLastMetrics(failed.metrics);
+      }
       setBusy(false);
       setReconnecting(false);
       setCancelling(false);
@@ -740,7 +812,15 @@ function Studio() {
                   : n.partNumber
                     ? "子任务 " + n.partNumber + " · "
                     : ""}
-                {n.outcome === "done" ? "完成" : "失败"} ·{" "}
+                {n.outcome === "done"
+                  ? "完成"
+                  : n.truncated
+                    ? "输出截断"
+                    : "失败"}{" "}
+                · {(n.durationMs / 1000).toFixed(1)} 秒 ·{" "}
+                {n.usage && "输入 " + n.usage.input + " · "}
+                {n.cachedInputTokens !== undefined &&
+                  "缓存命中 " + n.cachedInputTokens + " · "}
                 {n.usage ? "实际输出 " + n.usage.output : "用量未报告"} / 上限{" "}
                 {n.maxOutputTokens} Token
                 {n.reasoningTokens !== undefined &&
@@ -786,7 +866,7 @@ function Studio() {
       );
     });
   }
-  const matchesCanvas = JSON.stringify(snapshot) === JSON.stringify(flow);
+  const matchesCanvas = signature(snapshot) === signature(flow);
   const positions = new Map(nodes.map((n) => [n.id, n.position]));
   return (
     <main>
@@ -1041,6 +1121,31 @@ function Studio() {
             </div>
             {tab === "config" ? (
               <>
+                <ProjectStart
+                  flow={flow}
+                  catalog={catalog}
+                  defaultMode={mode}
+                  locked={locked || !!subscription}
+                  hasFiles={!!selection.files.length}
+                  apply={(next, start) => {
+                    load(next);
+                    if (start) {
+                      setUndo(undefined);
+                      void perform(() =>
+                        run(undefined, undefined, undefined, undefined, next),
+                      );
+                    } else {
+                      const message = "已生成全栈画布，可继续修改节点";
+                      setUndo({
+                        flow,
+                        id: active,
+                        message,
+                        after: signature(next),
+                      });
+                      say(message);
+                    }
+                  }}
+                />
                 <textarea
                   aria-label="工作流需求"
                   disabled={locked}
@@ -1302,7 +1407,8 @@ function Studio() {
                 {declined(events) && (
                   <p className="verdict fail">审批已拒绝，后续任务未执行。</p>
                 )}
-                {results(snapshot, events, busy)}
+                {lastMetrics && <Usage metrics={lastMetrics} flow={snapshot} />}
+                {results(snapshot, events, busy, savedRunId, mode, lastMetrics)}
                 {!busy && events.at(-1)?.type === "error" && (
                   <p>
                     {events.at(-1)?.text}
@@ -1454,21 +1560,7 @@ function Studio() {
                 {r.checkpoint && r.checkpoint.attempt > 1 && (
                   <p>第 {r.checkpoint.attempt} 次执行 · 指标包含历次尝试</p>
                 )}
-                {r.metrics && (
-                  <p>
-                    {Math.round(r.metrics.durationMs)} ms · 重试{" "}
-                    {r.metrics.retries} 次
-                    {r.metrics.measuredResponses > 0 &&
-                      ` · 已报告 token ${r.metrics.inputTokens} 入 / ${r.metrics.outputTokens} 出`}
-                    {r.metrics.estimatedUsd !== undefined &&
-                      ` · 估算 USD ${r.metrics.estimatedUsd.toFixed(6)}`}
-                    {r.metrics.estimatedUsd !== undefined &&
-                      r.metrics.nodes.some(
-                        (n) => n.requests && n.estimatedUsd === undefined,
-                      ) &&
-                      "（仅含已计价节点）"}
-                  </p>
-                )}
+                {r.metrics && <Usage metrics={r.metrics} flow={r.flow} />}
                 {results(
                   r.flow,
                   currentEvents(r.events),

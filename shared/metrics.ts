@@ -16,6 +16,8 @@ export const nodeMetricSchema = z.object({
   model: z.string().optional(),
   maxOutputTokens: tokenLimitSchema.optional(),
   reasoningTokens: count.optional(),
+  cachedInputTokens: count.optional(),
+  truncated: z.literal(true).optional(),
   thinkingDisabled: z.boolean().optional(),
   durationMs: duration,
   requests: count,

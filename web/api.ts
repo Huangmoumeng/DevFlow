@@ -167,7 +167,7 @@ export async function cancelRun({ runId, attempt }: Subscription) {
 
 export type StreamHooks = {
   onConnection?: (sub: Subscription, retrying: boolean) => void;
-  onTerminal?: () => void;
+  onTerminal?: (failureStage?: "execution" | "persistence") => void;
 };
 const unconfirmed = "连接中断，无法确认保存状态，请查看运行历史";
 const cursor = z.coerce.number().int().nonnegative();
@@ -288,7 +288,7 @@ async function follow(
               outcome !== "error")
           )
             throw Error(unconfirmed);
-          hooks.onTerminal?.();
+          hooks.onTerminal?.(e.type === "failed" ? e.stage : undefined);
           if (e.type === "failed") throw Error(e.text);
           return;
         }

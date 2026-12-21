@@ -1033,6 +1033,7 @@ test("a truncated decision reuses split bodies after restart without leaking the
   assert.equal(first.terminal.type, "failed");
   assert.equal(first.events.at(-1)?.code, "truncated");
   const [record] = await api.history();
+  assert.equal(record.metrics?.nodes.at(-1)?.truncated, true);
   await api.restart();
   const path = "runs/" + record.id;
   const events = await savedEvents(
@@ -3107,6 +3108,7 @@ test("history stores provider usage, measured latency, estimated cost and HTTP r
           ],
           usage: {
             prompt_tokens: 200,
+            prompt_tokens_details: { cached_tokens: 120 },
             completion_tokens: 100,
             total_tokens: 300,
           },
@@ -3127,6 +3129,7 @@ test("history stores provider usage, measured latency, estimated cost and HTTP r
   assert.equal(metrics.inputTokens, 200);
   assert.equal(metrics.outputTokens, 100);
   assert.equal(metrics.estimatedUsd, 0.001);
+  assert.equal(metrics.nodes[0].cachedInputTokens, 120);
   assert.deepEqual(metrics.nodes[0].usage, { input: 200, output: 100 });
   assert.equal(metrics.nodes[0].nodeId, "n1");
   assert.equal(metrics.nodes[0].outcome, "done");

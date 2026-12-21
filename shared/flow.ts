@@ -26,8 +26,35 @@ export type Artifact = z.infer<typeof artifactSchema>;
 export const branchSchema = z.enum(["pass", "fail"]);
 // Budget for extra split outputs at a decision, not a limit on generated content.
 export const defaultReviewChars = 48000;
+const snippetLocation = z.object({
+  nodeId: id,
+  round: z.number().int().positive(),
+  part: z.number().int().positive(),
+  line: z.number().int().positive(),
+});
 const reviewCoverageSchema = z
   .object({
+    audit: z.literal(true).optional(),
+    syntax: z
+      .object({
+        checked: z.number().int().positive(),
+        issues: z.array(
+          snippetLocation.extend({
+            kind: z.enum(["syntax", "jsx_tag", "unparsed"]),
+          }),
+        ),
+        contractDifferences: z
+          .array(
+            z.object({
+              name: z.string(),
+              kind: z.enum(["union", "container"]),
+              left: snippetLocation,
+              right: snippetLocation,
+            }),
+          )
+          .optional(),
+      })
+      .optional(),
     parts: z.number().int().positive(),
     full: z.number().int().nonnegative(),
     excerpts: z.number().int().nonnegative(),
@@ -175,7 +202,13 @@ export const runEventSchema = z
   })
   .refine((event) => {
     if (event.split && event.type !== "split") return false;
-    if (event.reviewCoverage && (event.type !== "done" || !event.decision))
+    if (
+      event.reviewCoverage &&
+      (event.type !== "done" ||
+        (event.reviewCoverage.audit
+          ? !!event.decision || !!event.branch
+          : !event.decision))
+    )
       return false;
     if (event.repair && event.type !== "repair") return false;
     if (
@@ -584,11 +617,14 @@ export function validateGraph(flow: Flow) {
       throw Error("条件与静态检查节点使用固定输出格式");
     if (
       step.reviewChars !== undefined &&
-      (step.role !== "condition" ||
+      ((step.role !== "condition" &&
+        (step.role !== "review" || step.format || step.split)) ||
         !Number.isSafeInteger(step.reviewChars) ||
         step.reviewChars < 0)
     )
-      throw Error("只有条件节点可设置验收正文预算，请填写非负整数或留空");
+      throw Error(
+        "只有条件节点和未拆分的普通审查节点可设置验收正文预算，请填写非负整数或留空",
+      );
     if (step.role !== "condition") {
       if (step.maxRevisions !== undefined)
         throw Error("只有条件节点可配置修改次数");

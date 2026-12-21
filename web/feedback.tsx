@@ -88,6 +88,10 @@ export function OutputSettings({
               onChange={(e) =>
                 update({
                   split: e.target.value === "artifact" ? undefined : step.split,
+                  reviewChars:
+                    e.target.value === "artifact"
+                      ? undefined
+                      : step.reviewChars,
                   format:
                     e.target.value === "artifact" ? "artifact" : undefined,
                 })
@@ -103,10 +107,44 @@ export function OutputSettings({
                 type="checkbox"
                 checked={splitRole(step)}
                 disabled={locked}
-                onChange={(e) => update({ split: e.target.checked })}
+                onChange={(e) =>
+                  update({
+                    split: e.target.checked,
+                    reviewChars: e.target.checked
+                      ? undefined
+                      : step.reviewChars,
+                  })
+                }
               />
               参与自动拆分（需开启工作流拆分）
             </label>
+          )}
+          {step.role === "review" && !step.format && !step.split && (
+            <>
+              <label>
+                交叉审查正文预算（字符）
+                <input
+                  type="number"
+                  min={0}
+                  step={1}
+                  disabled={locked}
+                  value={step.reviewChars ?? ""}
+                  placeholder="0"
+                  onChange={(e) =>
+                    update({
+                      reviewChars:
+                        e.target.value === ""
+                          ? undefined
+                          : e.target.valueAsNumber,
+                    })
+                  }
+                />
+              </label>
+              <p>
+                留空或 0
+                仅使用上游汇总。正数允许追加相同模型配置的可见分项原文。勾选读取全部上游后包含间接上游。
+              </p>
+            </>
           )}
           {step.format && (
             <p>
@@ -245,7 +283,19 @@ export function RoundResults({
                 </ul>
               </>
             ) : (
-              <pre>{e.text}</pre>
+              <>
+                {e.reviewCoverage?.audit && (
+                  <small>
+                    交叉审查依据 · 全文 {e.reviewCoverage.full} 项 · 节选{" "}
+                    {e.reviewCoverage.excerpts} 项 · 仅摘要{" "}
+                    {e.reviewCoverage.parts -
+                      e.reviewCoverage.full -
+                      e.reviewCoverage.excerpts}{" "}
+                    项
+                  </small>
+                )}
+                <pre>{e.text}</pre>
+              </>
             )}
             {(e.artifact || reason) && (
               <details className="json-view">
@@ -265,6 +315,50 @@ export function RoundResults({
         return (
           <div key={i}>
             {!reason && e.round && <small>第 {e.round} 轮修订稿</small>}
+            {e.reviewCoverage?.syntax && (
+              <details className="json-view">
+                <summary>
+                  代码抽查 · {e.reviewCoverage.syntax.checked} 段 ·{" "}
+                  {e.reviewCoverage.syntax.issues.length} 处语法提示
+                  {e.reviewCoverage.syntax.contractDifferences?.length
+                    ? " · " +
+                      e.reviewCoverage.syntax.contractDifferences.length +
+                      " 处契约差异"
+                    : ""}
+                </summary>
+                <p>
+                  只解析完整正文中标明 JS、TS、JSX 或 TSX
+                  的代码块，未运行代码或检查类型。
+                </p>
+                {e.reviewCoverage.syntax.issues.map((issue, j) => (
+                  <p key={j}>
+                    {flow.steps.find((s) => s.id === issue.nodeId)?.label} · 第{" "}
+                    {issue.round} 轮 · 第 {issue.part} 项第 {issue.line} 行 ·{" "}
+                    {issue.kind === "jsx_tag"
+                      ? "检查 JSX / TSX 标记"
+                      : issue.kind === "syntax"
+                        ? "语法错误或不完整示例"
+                        : "解析器未能检查"}
+                  </p>
+                ))}
+                {e.reviewCoverage.syntax.contractDifferences?.map(
+                  ({ name, kind, left, right }) => (
+                    <p key={name}>
+                      <strong>{name}</strong>{" "}
+                      {kind === "union" ? "枚举值不同" : "数组与对象结构不同"}
+                      ，请核对是否共用契约或已有转换。
+                      {[left, right].map((loc) => (
+                        <span key={loc.nodeId}>
+                          <br />
+                          {flow.steps.find((s) => s.id === loc.nodeId)?.label} ·
+                          第 {loc.round} 轮 · 第 {loc.part} 项第 {loc.line} 行
+                        </span>
+                      ))}
+                    </p>
+                  ),
+                )}
+              </details>
+            )}
             {row}
           </div>
         );
