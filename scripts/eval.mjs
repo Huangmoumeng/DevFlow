@@ -20,9 +20,14 @@ const { values: options } = parseArgs({
     compare: { type: "string", default: "prompt" },
     out: { type: "string", default: ".data/eval" },
     adjudications: { type: "string" },
+    reviewer: { type: "string", default: "human" },
     from: { type: "string" },
   },
 });
+assert.ok(
+  ["human", "ai"].includes(options.reviewer),
+  "--reviewer must be human or ai",
+);
 const jsonFile = async (path) => JSON.parse(await readFile(path, "utf8"));
 const prior = options.from
   ? await jsonFile(resolve(root, options.from))
@@ -538,7 +543,10 @@ try {
     ],
     ["引用位置命中", (s) => pct(...s.hits)],
     ["缺陷位置召回", (s) => pct(...s.recall)],
-    ["人工抽检误报", (s) => pct(...s.falsePositives)],
+    [
+      options.reviewer === "ai" ? "AI 复核误报" : "人工抽检误报",
+      (s) => pct(...s.falsePositives),
+    ],
     ["运行 P50 / P95 (ms)", (s) => s.duration.join(" / ")],
     ["模型节点 P50 / P95 (ms)", (s) => s.nodeDuration.join(" / ")],
     [
@@ -606,6 +614,7 @@ try {
         model,
         temperature,
         promptVersions,
+        reviewer: options.adjudications ? options.reviewer : null,
         fixtureDigest,
         results,
         cases,

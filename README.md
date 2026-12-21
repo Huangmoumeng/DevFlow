@@ -469,6 +469,8 @@ npm start
 
 ### 离线评测与运行指标
 
+**[真实模型对照报告](docs/eval-live.md)**　北京时间 2026-12-22 使用 `deepseek-v4.1-flash-1017` 完成 20 次真实请求。Prompt A/B 在 8 个文件上均召回 24/24 个标注位置，纯模型和静态辅助在 12 个文件上均召回 34/34。合计估算 ¥0.1053。短样本每组仅跑一次，只有 AI 复核，未做人工抽检，不能据此推断生产效果。
+
 评测集包含 2 组受控代码仓库、8 个文件和 24 个已标注的逻辑缺陷。标注包含文件、行号、类型和严重度。评测通过真实的 Express、LangGraph 和 SQLite 流程运行，比较同一组输入上的基础提示词 A 与逐项核对行为约定的提示词 B。[评测标注](eval/labels.json)
 
 ```sh
@@ -476,9 +478,9 @@ npm run eval
 npm run eval -- --mode live
 ```
 
-- 默认 `stub` 启动本地假模型，验证两组输出可产生不同的定位分数。一次已运行的回归中，固定样本的缺陷位置召回分别为 20/24 和 24/24。这组数字用于验证计分逻辑，真实模型表现有待实测。[Stub A/B 报告](docs/eval-stub.md)
+- 默认 `stub` 启动本地假模型，验证两组输出可产生不同的定位分数。一次已运行的回归中，固定样本的缺陷位置召回分别为 20/24 和 24/24。这组数字用于验证计分逻辑。[Stub A/B 报告](docs/eval-stub.md)
 - `live` 从项目根目录的 `.env` 或进程环境读取 `OPENAI_API_KEY`、`OPENAI_MODEL` 和可选的 `OPENAI_BASE_URL`。评测默认固定温度为 0，可设 `OPENAI_TEMPERATURE`。报告注明模型、执行日期、提示词版本、数据摘要和样本量。输出写入 `.data/eval/`，用 `--out` 可指定其他目录。
-- 报告分别列出 JSON 格式合规、引用合法性、位置命中率及缺陷位置召回率。位置匹配要求引用完整覆盖标注行。引用的意见是否成立由人工核对。按代码和行号检查抽样结果，将 JSON 中的 `findingIds[].id` 映射为 `true_positive` 或 `false_positive`，保存为 JSON 对象后离线重新计分。未复核时显示「未测」。
+- 报告分别列出 JSON 格式合规、引用合法性、位置命中率及缺陷位置召回率。位置匹配要求引用完整覆盖标注行。默认按人工抽检标记；使用 AI 复核时须显式传入 `--reviewer ai`。按代码和行号检查抽样结果，将 JSON 中的 `findingIds[].id` 映射为 `true_positive` 或 `false_positive`，保存为 JSON 对象后离线重新计分。未复核时显示「未测」。
 
 ```sh
 npm run eval -- --from .data/eval/live.json --adjudications review-decisions.json --out .data/eval/reviewed
@@ -497,7 +499,7 @@ npm run eval -- --from .data/eval/live-static.json --adjudications review-decisi
 
 在原有样本上加入 [guard-tools 标注](eval/static-labels.json)，两组均使用 3 个仓库、12 个文件、34 个标签，保持基础提示词、模型、温度和分区一致。A 直接审查，B 先运行静态检查，再向两个审查节点提供候选和复核指令。正常完成时共发起 12 次模型调用，重试另计。输出文件为 `.data/eval/{stub,live}-static.{md,json}`，与原 Prompt 对照报告分开保存。
 
-- [本地回归报告](docs/eval-static-stub.md)中，展示的 9 条静态候选有 8 条覆盖标注位置。假模型两组均固定返回相同意见，缺陷位置召回均为 28/34。这个测试用于发现重复计分。真实效果需要运行 live 并人工复核。
+- [本地回归报告](docs/eval-static-stub.md)中，展示的 9 条静态候选有 8 条覆盖标注位置。假模型两组均固定返回相同意见，缺陷位置召回均为 28/34。这个测试用于发现重复计分。真实模型的结果与复核口径见上方报告。
 - 位置召回、引用命中和人工抽检误报只统计下游审查结果。候选命中单列。抽检误报比例为人工判错条数除以已复核条数，不能用未命中标注的比例代替。费用只统计配置单价且有用量的模型节点，运行时延包含本地检查。
 
 ### 工程测试
