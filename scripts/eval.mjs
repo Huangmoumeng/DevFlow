@@ -7,7 +7,7 @@ import { mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { createServer } from "node:http";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
-import { parseArgs } from "node:util";
+import { parseArgs, parseEnv } from "node:util";
 import { createHash } from "node:crypto";
 import { createApp } from "../server/app.ts";
 import { root } from "../server/config.ts";
@@ -21,7 +21,7 @@ const { values: options } = parseArgs({
   options: {
     mode: { type: "string", default: "stub" },
     compare: { type: "string", default: "prompt" },
-    out: { type: "string", default: ".data/eval" },
+    out: { type: "string" },
     adjudications: { type: "string" },
     reviewer: { type: "string", default: "human" },
     from: { type: "string" },
@@ -593,7 +593,18 @@ try {
       : "本次为真实接口的小样本比较。合成样本和单次运行的结果仅适用于本次配置。",
     "",
   ].join("\n");
-  const out = resolve(root, options.out);
+  let dataDir = process.env.DEVFLOW_DATA_DIR;
+  if (!options.out && !dataDir) {
+    try {
+      const local = parseEnv(await readFile(join(root, ".env"), "utf8"));
+      dataDir = local.DEVFLOW_DATA_DIR;
+    } catch (error) {
+      if (error.code !== "ENOENT") throw error;
+    }
+  }
+  const out = options.out
+    ? resolve(root, options.out)
+    : resolve(root, dataDir || ".data", "eval");
   await mkdir(out, { recursive: true });
   await writeFile(join(out, outputName + ".md"), report);
   await writeFile(

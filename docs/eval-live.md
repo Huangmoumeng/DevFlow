@@ -1,5 +1,7 @@
 # 只读审查实测 · Prompt A/B 与静态辅助
 
+归档版本 [v0.4.0](https://github.com/Huangmoumeng/DevFlow/tree/v0.4.0)。采集时的代码基线为 [e3cd8ad](https://github.com/Huangmoumeng/DevFlow/commit/e3cd8ad03964a2516ca304598e4b22ccfe50a707)，AI 复核标记与报告首次提交于 [8201414](https://github.com/Huangmoumeng/DevFlow/commit/82014142a97c91fa9ca7b7adcfb9a9d9e5e6b156)。
+
 **两组对照都未观察到位置召回提升。** 基础提示词在原有样本上已覆盖全部标注位置。静态辅助组多解释了一条正确的清理逻辑，运行 P95 和用量均增加。现有数据不足以证明哪种方案在真实仓库中更好。
 
 北京时间 2026-12-22 00:10–00:12，模型请求名 `deepseek-v4.1-flash-1017`，请求温度 0，沿用模型默认思考设置，单次上限 12,288 Token，超时 240 秒。使用 [e3cd8ad 的原始评测集](https://github.com/Huangmoumeng/DevFlow/tree/e3cd8ad/eval)，每个案例每组跑一次，没有为结果调整样本、标签或提示词。共 10 次运行、20 次模型请求，均成功，无超时或重试。
