@@ -40,6 +40,7 @@ AI 逐条对照源码、注释和边界条件，判断所指缺陷是否存在�
 ```sh
 npm run eval -- --mode live
 npm run eval -- --compare static --mode live
-npm run eval -- --from .data/eval/live.json --adjudications prompt-ai.json --reviewer ai --out .data/eval/reviewed
-npm run eval -- --from .data/eval/live-static.json --adjudications static-ai.json --reviewer ai --out .data/eval/reviewed
+evalDir="$(node --env-file-if-exists=.env -p 'require("node:path").resolve(process.env.DEVFLOW_DATA_DIR || ".data", "eval")')"
+npm run eval -- --from "$evalDir/live.json" --adjudications prompt-ai.json --reviewer ai --out "$evalDir/reviewed"
+npm run eval -- --from "$evalDir/live-static.json" --adjudications static-ai.json --reviewer ai --out "$evalDir/reviewed"
 ```

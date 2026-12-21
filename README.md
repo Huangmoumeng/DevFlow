@@ -463,7 +463,7 @@ npm start
 | --- | --- | --- |
 | `HOST` | `127.0.0.1` | 仅允许 `127.0.0.1`、`localhost`、`::1`，保持本地单用户边界。 |
 | `PORT` | `4721` | 开发代理使用 1–65535 的固定端口。独立启动可设为 0 由系统分配，实际地址见启动日志。 |
-| `DEVFLOW_DATA_DIR` | `.data` | 相对路径从项目根目录解析，也可指定绝对路径。请将数据库放在静态目录之外。 |
+| `DEVFLOW_DATA_DIR` | `.data` | 推荐设置为工作区外的绝对路径。相对路径从项目根目录解析，数据目录须位于静态目录之外。 |
 | `OPENAI_TIMEOUT_MS` | `120000` | 单次模型调用默认时限，单位为毫秒，允许 1–1800000。工作流可单独覆盖。 |
 | `OPENAI_MAX_OUTPUT_TOKENS` | 按角色 | 环境模型单次请求的最大输出 Token，节点设置优先。 |
 
@@ -489,11 +489,19 @@ npm run eval -- --mode live
 ```
 
 - 默认 `stub` 启动本地假模型，验证两组输出可产生不同的定位分数。一次已运行的回归中，固定样本的缺陷位置召回分别为 20/24 和 24/24。这组数字用于验证计分逻辑。[Stub A/B 报告](docs/eval-stub.md)
-- `live` 从项目根目录的 `.env` 或进程环境读取 `OPENAI_API_KEY`、`OPENAI_MODEL` 和可选的 `OPENAI_BASE_URL`。评测默认固定温度为 0，可设 `OPENAI_TEMPERATURE`。报告注明模型、执行日期、提示词版本、数据摘要和样本量。默认输出写入数据目录下的 `eval/`。下方命令以默认数据目录为例，设置外部目录后需替换输入路径，用 `--out` 可指定其他目录。
+- `live` 从项目根目录的 `.env` 或进程环境读取 `OPENAI_API_KEY`、`OPENAI_MODEL` 和可选的 `OPENAI_BASE_URL`。评测默认固定温度为 0，可设 `OPENAI_TEMPERATURE`。报告注明模型、执行日期、提示词版本、数据摘要和样本量。默认输出写入数据目录下的 `eval/`。若采集时指定了 `--out`，请将下方的 `evalDir` 设为该输出目录。
 - 报告分别列出 JSON 格式合规、引用合法性、位置命中率及缺陷位置召回率。位置匹配要求引用完整覆盖标注行。默认按人工抽检标记；使用 AI 复核时须显式传入 `--reviewer ai`。按代码和行号检查抽样结果，将 JSON 中的 `findingIds[].id` 映射为 `true_positive` 或 `false_positive`，保存为 JSON 对象后离线重新计分。未复核时显示「未测」。
 
+在项目根目录运行。以下示例从当前环境或 `.env` 读取数据路径，未配置时使用 `.data`。先准备与本次结果对应的判定文件。
+
 ```sh
-npm run eval -- --from .data/eval/live.json --adjudications review-decisions.json --out .data/eval/reviewed
+evalDir="$(node --env-file-if-exists=.env -p 'require("node:path").resolve(process.env.DEVFLOW_DATA_DIR || ".data", "eval")')"
+npm run eval -- --from "$evalDir/live.json" --adjudications review-decisions.json --out "$evalDir/reviewed"
+```
+
+```powershell
+$evalDir = node --env-file-if-exists=.env -p 'require("node:path").resolve(process.env.DEVFLOW_DATA_DIR || ".data", "eval")'
+npm.cmd run eval -- --from "$evalDir/live.json" --adjudications review-decisions.json --out "$evalDir/reviewed"
 ```
 
 - 新运行的历史记录包含可选 `metrics` 字段，旧历史可直接读取。节点计时涵盖模型调用和重试，运行计时涵盖工作流执行，单位为毫秒。界面展示已报告 Token 和重试数，完整的节点指标可从历史 API 读取。并行分支被取消时，已发出的模型请求计入请求数，未收到用量的请求不计入已知 Token 和费用。进程异常退出时，尚未写入检查点的指标仍可能丢失。
@@ -504,7 +512,8 @@ npm run eval -- --from .data/eval/live.json --adjudications review-decisions.jso
 ```sh
 npm run eval -- --compare static
 npm run eval -- --compare static --mode live
-npm run eval -- --from .data/eval/live-static.json --adjudications review-decisions.json --out .data/eval/reviewed
+evalDir="$(node --env-file-if-exists=.env -p 'require("node:path").resolve(process.env.DEVFLOW_DATA_DIR || ".data", "eval")')"
+npm run eval -- --from "$evalDir/live-static.json" --adjudications static-decisions.json --out "$evalDir/reviewed"
 ```
 
 在原有样本上加入 [guard-tools 标注](eval/static-labels.json)，两组均使用 3 个仓库、12 个文件、34 个标签，保持基础提示词、模型、温度和分区一致。A 直接审查，B 先运行静态检查，再向两个审查节点提供候选和复核指令。正常完成时共发起 12 次模型调用，重试另计。数据目录中的输出文件为 `eval/{stub,live}-static.{md,json}`，与原 Prompt 对照报告分开保存。
