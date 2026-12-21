@@ -1,6 +1,7 @@
 import { execFileSync } from "node:child_process";
 import {
   existsSync,
+  readFileSync,
   mkdirSync,
   mkdtempSync,
   rmSync,
@@ -13,17 +14,26 @@ import { scaffold } from "../shared/project-files.ts";
 import { verifyProject } from "../server/verification.ts";
 import { demoFiles, taskContract } from "../server/file-demo.ts";
 import { contractTypes } from "../shared/contract.ts";
+import { wslDistro } from "../server/wsl.ts";
+import { parseEnv } from "node:util";
 
 const windows = process.platform === "win32";
 if (!windows && process.platform !== "linux")
-  throw Error("需要 Linux x64 或 WSL2 Ubuntu x64");
+  throw Error("需要 Linux x64 或 WSL2 x64");
+const dotEnv = join(root, ".env");
+if (windows && !process.env.DEVFLOW_WSL_DISTRO && existsSync(dotEnv)) {
+  const value = parseEnv(readFileSync(dotEnv, "utf8")).DEVFLOW_WSL_DISTRO;
+  if (value) process.env.DEVFLOW_WSL_DISTRO = value;
+}
+const distro = windows ? await wslDistro() : undefined;
+if (windows) console.log("WSL 发行版", distro);
 const cache =
   'cd "$HOME/.local/share/devflow/verify-v1" && test -x bin/bwrap && test -x bin/node && test -x bin/chrome && test -d node_modules/playwright-core';
 function linux(script, cwd, quiet = false) {
   execFileSync(
     windows ? "wsl.exe" : "/bin/bash",
     [
-      ...(windows ? ["-d", "Ubuntu", "--exec", "/bin/bash"] : []),
+      ...(windows ? ["-d", distro, "--exec", "/bin/bash"] : []),
       "--noprofile",
       "--norc",
       "-c",
@@ -38,6 +48,19 @@ try {
 } catch {
   installed = false;
 }
+if (!installed && windows) {
+  try {
+    linux(
+      'test "$(uname -m)" = x86_64 && command -v bash && command -v tar',
+      root,
+      true,
+    );
+  } catch {
+    throw Error(
+      "无法启动所选的 WSL Linux x64 环境。请运行 wsl -l -q 并设置 DEVFLOW_WSL_DISTRO，或运行 wsl --install -d Ubuntu。",
+    );
+  }
+}
 const files = scaffold();
 if (!installed) {
   const temp = mkdtempSync(join(tmpdir(), "devflow-deps-"));
@@ -50,6 +73,7 @@ if (!installed) {
         [
           process.env.npm_execpath,
           "pack",
+          "--loglevel=error",
           "--ignore-scripts",
           "--registry=https://registry.npmjs.org",
           pkg,

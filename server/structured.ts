@@ -54,6 +54,13 @@ function fileOutput(role?: Step["role"]) {
   return object({
     summary: string,
     files: { type: "array", items: object({ path, content: string }) },
+    deleted: {
+      type: "array",
+      items: {
+        type: "string",
+        ...("pattern" in path ? { pattern: path.pattern } : {}),
+      },
+    },
   });
 }
 const schemas = {

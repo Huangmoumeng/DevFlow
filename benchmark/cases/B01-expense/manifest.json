@@ -1,0 +1,12 @@
+{
+  "id": "B01",
+  "name": "个人记账系统",
+  "version": 1,
+  "difficulty": "easy",
+  "holdout": false,
+  "focus": [
+    "增删改查",
+    "整分计价",
+    "按月聚合"
+  ]
+}

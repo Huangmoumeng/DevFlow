@@ -1,0 +1,12 @@
+{
+  "id": "B03",
+  "name": "团队任务管理系统",
+  "version": 1,
+  "difficulty": "medium",
+  "holdout": false,
+  "focus": [
+    "身份会话",
+    "团队归属",
+    "角色权限"
+  ]
+}

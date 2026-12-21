@@ -172,7 +172,8 @@ export function OutputSettings({
               {step.role === "web"
                 ? "前端入口 frontend/src/App.tsx"
                 : "后端入口 backend/src/index.ts"}
-              。返工时省略的文件会保留。
+              。返工时省略的文件会保留，只有 deleted
+              明确列出的本节点旧文件才会移除。
             </p>
           )}
           {step.format === "artifact" && (

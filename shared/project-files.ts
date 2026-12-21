@@ -8,8 +8,13 @@ const fileSchema = z.strictObject({
     .string()
     .refine((s) => s.trim().length > 0 && !/[\0\uD800-\uDFFF]/u.test(s)),
 });
-export const bundleSchema = z.strictObject({
+const changeSchema = z.strictObject({
   summary: z.string().trim().min(1),
+  files: z.array(fileSchema),
+  deleted: z.array(fileSchema.shape.path).optional(),
+});
+// Persisted events contain a complete snapshot plus this round's deletions.
+export const bundleSchema = changeSchema.extend({
   files: z.array(fileSchema).min(1),
 });
 export type Bundle = z.infer<typeof bundleSchema>;
@@ -25,14 +30,21 @@ export function mergeFiles(
   previous?: Bundle,
 ): Bundle {
   if (role !== "web" && role !== "api") throw Error("项目文件仅支持前后端节点");
-  const parsed = bundleSchema.safeParse(raw);
-  if (!parsed.success)
+  const parsed = changeSchema.safeParse(raw);
+  if (
+    !parsed.success ||
+    (!parsed.data.files.length && !parsed.data.deleted?.length)
+  )
     throw Error(
-      "需要非空 summary 和 files 数组，每项必须包含 path 与非空纯文本 content",
+      "需要非空 summary、files 数组与可选 deleted 路径数组。至少提交一个完整文件或删除一个旧文件。",
     );
+  const deleted = parsed.data.deleted ?? [];
+  const removed = new Set(deleted);
+  if (removed.size !== deleted.length) throw Error("deleted 包含重复路径");
+  if (removed.has(entries[role])) throw Error("不能删除项目入口");
   const prefix = role === "web" ? "frontend/src/" : "backend/src/";
   const files = new Map<string, Bundle["files"][number]>();
-  for (const batch of [previous?.files ?? [], parsed.data.files]) {
+  function apply(batch: Bundle["files"]) {
     const changed = new Set<string>();
     for (const [index, file] of batch.entries()) {
       const parts = file.path.split("/");
@@ -66,6 +78,19 @@ export function mergeFiles(
       files.set(key, file);
     }
   }
+  apply(previous?.files ?? []);
+  for (const path of deleted) {
+    const key = path.toLowerCase();
+    if (files.get(key)?.path !== path)
+      throw Error(
+        "deleted 只允许当前节点上一轮存在的文件，路径大小写须完全一致",
+      );
+    files.delete(key);
+  }
+  const removedKeys = new Set(deleted.map((p) => p.toLowerCase()));
+  if (parsed.data.files.some((f) => removedKeys.has(f.path.toLowerCase())))
+    throw Error("同一路径不能同时写入和删除");
+  apply(parsed.data.files);
   const directories = new Map<string, string>();
   for (const file of files.values()) {
     const parts = file.path.split("/");
@@ -83,7 +108,11 @@ export function mergeFiles(
   }
   if (files.get(entries[role].toLowerCase())?.path !== entries[role])
     throw Error("缺少入口 " + entries[role]);
-  return { summary: parsed.data.summary, files: [...files.values()] };
+  return {
+    summary: parsed.data.summary,
+    files: [...files.values()],
+    ...(deleted.length ? { deleted } : {}),
+  };
 }
 
 const json = (v: unknown) => JSON.stringify(v, null, 2) + "\n";
@@ -185,13 +214,28 @@ export function projectContents(
     "shared/contract.json": json(contract),
   };
   const versions = new Map<string, { nodeId: string; round: number }>();
+  const deletions: { path: string; nodeId: string; round: number }[] = [];
   const roles = new Set<string>();
   for (const step of flow.steps.filter((s) => s.format === "files")) {
     const done = events.filter((e) => e.type === "done" && e.id === step.id);
     if (!done.length) continue;
     roles.add(step.role);
     for (const e of done) {
-      const bundle = mergeFiles(step.role, JSON.parse(e.text!));
+      // Runtime verification has only the latest event, export has all rounds.
+      // Never replay a delta against an already merged snapshot.
+      const snapshot = bundleSchema.parse(JSON.parse(e.text!));
+      const bundle = mergeFiles(step.role, {
+        summary: snapshot.summary,
+        files: snapshot.files,
+      });
+      const live = new Set(bundle.files.map((f) => f.path));
+      for (const [path, owner] of versions) {
+        if (owner.nodeId === step.id && !live.has(path)) {
+          versions.delete(path);
+          delete contents[path];
+          deletions.push({ path, nodeId: step.id, round: e.round ?? 1 });
+        }
+      }
       for (const { path, content } of bundle.files) {
         const owner = versions.get(path);
         if (
@@ -209,6 +253,7 @@ export function projectContents(
     throw Error("需要前端和后端的完整文件输出");
   contents["manifest.json"] = json({
     version: 1,
+    ...(deletions.length ? { deletions } : {}),
     files: Object.keys(contents)
       .sort()
       .map((path) => ({

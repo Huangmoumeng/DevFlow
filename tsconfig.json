@@ -5,5 +5,5 @@
     "strict": true, "skipLibCheck": true, "noEmit": true,
     "allowImportingTsExtensions": true, "types": ["node","vite/client"]
   },
-  "include": ["server", "web", "shared", "vite.config.ts"]
+  "include": ["server", "web", "shared", "benchmark", "vite.config.ts"]
 }

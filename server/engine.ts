@@ -225,7 +225,7 @@ export function modelAgent(
       repository && !planning && step.role !== "condition" && !step.format;
     const contract =
       step.format === "files"
-        ? '只返回 JSON {"summary":"交付摘要","files":[{"path":"项目相对路径","content":"完整文件正文"}]}。不得输出 Markdown 围栏。按 JSON 规范转义换行和双引号。首次交付包含所有依赖源码，返工只给有变化的完整文件，省略的文件自动保留。禁止密钥、占位代码与伪实现。只用英文数字、下划线和连字符命名。可使用 import type {ContractTypes,ContractResponses} from "../../shared/contracts"，通过 ContractTypes["类型名"] 引用。' +
+        ? '只返回 JSON {"summary":"交付摘要","files":[{"path":"项目相对路径","content":"完整文件正文"}],"deleted":[]}。不得输出 Markdown 围栏。按 JSON 规范转义换行和双引号。首次交付包含所有依赖源码，deleted 为空数组。返工只给有变化的完整文件，省略的文件自动保留。明确废弃的本节点旧文件必须将原路径写入 deleted，并同步更新导入。不得删除入口或同轮写入的文件。禁止密钥、占位代码与伪实现。只用英文数字、下划线和连字符命名。可使用 import type {ContractTypes,ContractResponses} from "../../shared/contracts"，通过 ContractTypes["类型名"] 引用。' +
           (step.role === "web"
             ? "文件限 frontend/src/ 下 .ts .tsx .css。必须生成 frontend/src/App.tsx 默认导出无必传参数的 React 组件。main.tsx、Vite、依赖清单由系统提供。仅用 React、react-dom 和浏览器 API，fetch 用相对路径 /api。"
             : "文件限 backend/src/ 下 .ts。必须生成 backend/src/index.ts，监听 127.0.0.1:3001。仅用 Express 5 默认导入和 Node.js 24 内置模块，使用 node:sqlite 的 DatabaseSync，ESM + tsx 启动。")
@@ -265,7 +265,7 @@ export function modelAgent(
       (context?.feedback &&
       !(context.split?.phase === "part" && context.split.revision)
         ? step.format === "files"
-          ? "\n结合 context.previous 和 context.feedback，只返回修改过的完整文件。"
+          ? "\n结合 context.previous 和 context.feedback，只返回修改过的完整文件和本轮删除的路径。不要重复上轮的 deleted。仅删除时 files 可为空数组。"
           : "\n结合 context.previous 和 context.feedback 完成本轮修订或复核，输出完整结果。"
         : "") +
       (context

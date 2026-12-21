@@ -1,0 +1,13 @@
+{
+  "id": "B05",
+  "name": "多租户客服工单",
+  "version": 1,
+  "difficulty": "hard",
+  "holdout": true,
+  "focus": [
+    "租户隔离",
+    "竞争抢单",
+    "状态机",
+    "权限"
+  ]
+}

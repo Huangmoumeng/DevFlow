@@ -40,3 +40,24 @@ jobs:
       - run: npm ci
       - run: npm run build
       - run: npm run smoke
+
+  sandbox:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    env:
+      DEVFLOW_TEST_VERIFY: "1"
+    steps:
+      - uses: actions/checkout@v6
+      - uses: actions/setup-node@v6
+        with:
+          node-version: 24
+          cache: npm
+      - name: Install Bubblewrap and Chromium runtime libraries
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends bubblewrap libnss3 libnspr4 libatk1.0-0t64 libatk-bridge2.0-0t64 libcups2t64 libdrm2 libxkbcommon0 libxcomposite1 libxdamage1 libxfixes3 libxrandr2 libgbm1 libasound2t64 libpango-1.0-0 libcairo2
+      - run: npm ci
+      - name: Bootstrap isolated runtime and check fixed CRUD project
+        run: npm run verify:setup
+      - name: Exercise real type failure, repair and browser smoke
+        run: node --import tsx --test server/verification.test.ts

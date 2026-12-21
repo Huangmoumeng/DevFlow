@@ -1,6 +1,8 @@
 const messages = {
+  wsl_unavailable:
+    "找不到可用的 WSL 发行版。运行 wsl -l -q 查看名称，设置 DEVFLOW_WSL_DISTRO。尚未安装时运行 wsl --install -d Ubuntu，初始化后执行 npm run verify:setup",
   verification_unavailable:
-    "隔离验证环境不可用，请检查 Ubuntu、Bubblewrap 和验证依赖后从历史续跑",
+    "隔离验证环境不可用，请检查 Linux、Bubblewrap 和 Chromium 依赖，重新运行 npm run verify:setup 后从历史续跑",
   verification_timeout: "隔离验证超时，已停止验证，可从历史续跑",
   verification_size: "验证文件超过 8 MiB 隔离传输上限",
   budget_exceeded:

@@ -1,0 +1,181 @@
+{
+  "summary": "仓库库存台账",
+  "enums": [
+    {
+      "name": "Direction",
+      "values": [
+        "in",
+        "out"
+      ]
+    }
+  ],
+  "objects": [
+    {
+      "name": "Product",
+      "fields": [
+        {
+          "name": "id",
+          "type": "integer"
+        },
+        {
+          "name": "sku",
+          "type": "string"
+        },
+        {
+          "name": "name",
+          "type": "string"
+        },
+        {
+          "name": "threshold",
+          "type": "integer"
+        },
+        {
+          "name": "stock",
+          "type": "integer"
+        }
+      ]
+    },
+    {
+      "name": "Page",
+      "fields": [
+        {
+          "name": "items",
+          "type": "Product[]"
+        },
+        {
+          "name": "page",
+          "type": "integer"
+        },
+        {
+          "name": "pageSize",
+          "type": "integer"
+        },
+        {
+          "name": "total",
+          "type": "integer"
+        }
+      ]
+    },
+    {
+      "name": "Movement",
+      "fields": [
+        {
+          "name": "id",
+          "type": "integer"
+        },
+        {
+          "name": "productId",
+          "type": "integer"
+        },
+        {
+          "name": "direction",
+          "type": "Direction"
+        },
+        {
+          "name": "quantity",
+          "type": "integer"
+        },
+        {
+          "name": "stockAfter",
+          "type": "integer"
+        },
+        {
+          "name": "note",
+          "type": "string?"
+        },
+        {
+          "name": "createdAt",
+          "type": "datetime"
+        }
+      ]
+    },
+    {
+      "name": "Detail",
+      "fields": [
+        {
+          "name": "product",
+          "type": "Product"
+        },
+        {
+          "name": "movements",
+          "type": "Movement[]"
+        }
+      ]
+    },
+    {
+      "name": "Receipt",
+      "fields": [
+        {
+          "name": "product",
+          "type": "Product"
+        },
+        {
+          "name": "movement",
+          "type": "Movement"
+        }
+      ]
+    },
+    {
+      "name": "ErrorResponse",
+      "fields": [
+        {
+          "name": "code",
+          "type": "string"
+        },
+        {
+          "name": "message",
+          "type": "string"
+        }
+      ]
+    }
+  ],
+  "endpoints": [
+    {
+      "method": "GET",
+      "path": "/api/products",
+      "access": "本地单用户",
+      "input": "q?:string,page?:integer,lowStock?:boolean",
+      "output": "Page",
+      "errors": "400 参数无效"
+    },
+    {
+      "method": "POST",
+      "path": "/api/products",
+      "access": "本地单用户",
+      "input": "{sku:string,name:string,threshold:integer}",
+      "output": "Product",
+      "errors": "400 参数无效，409 重复 SKU"
+    },
+    {
+      "method": "GET",
+      "path": "/api/products/:id",
+      "access": "本地单用户",
+      "input": "无",
+      "output": "Detail",
+      "errors": "404 商品不存在"
+    },
+    {
+      "method": "PUT",
+      "path": "/api/products/:id",
+      "access": "本地单用户",
+      "input": "同新增，不接受 stock",
+      "output": "Product",
+      "errors": "400 参数无效，404 商品不存在，409 重复 SKU"
+    },
+    {
+      "method": "POST",
+      "path": "/api/products/:id/movements",
+      "access": "本地单用户",
+      "input": "{direction:Direction,quantity:integer,note?:string}",
+      "output": "Receipt",
+      "errors": "400 非法数量或方向，404 商品不存在，409 库存不足"
+    }
+  ],
+  "rules": [
+    "threshold 为非负整数，quantity 为正整数。SKU 区分大小写。库存与流水同一事务提交，禁止负库存。",
+    "q 包含匹配，ASCII 大小写不敏感。lowStock 默认 false，true 时 stock<=threshold。先过滤后按 id 升序分页，页码默认 1，越界为空，pageSize=5。",
+    "流水时间为服务端 UTC ISO 8601，按 id 倒序取最近 10 条。",
+    "请求和响应使用 JSON。创建成功返回 201，其他成功返回 200，void 返回 204。错误返回 ErrorResponse。未声明的路径不提供额外操作。",
+    "字符串输入去除首尾空白，必填文本不能为空。整数使用安全整数。列表为空返回空数组。服务重启保留已提交的业务记录。"
+  ]
+}

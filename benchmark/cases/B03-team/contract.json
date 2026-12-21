@@ -1,0 +1,189 @@
+{
+  "summary": "团队任务管理系统",
+  "enums": [
+    {
+      "name": "State",
+      "values": [
+        "todo",
+        "doing",
+        "done"
+      ]
+    }
+  ],
+  "objects": [
+    {
+      "name": "User",
+      "fields": [
+        {
+          "name": "id",
+          "type": "integer"
+        },
+        {
+          "name": "username",
+          "type": "string"
+        }
+      ]
+    },
+    {
+      "name": "Team",
+      "fields": [
+        {
+          "name": "id",
+          "type": "integer"
+        },
+        {
+          "name": "name",
+          "type": "string"
+        },
+        {
+          "name": "ownerId",
+          "type": "integer"
+        }
+      ]
+    },
+    {
+      "name": "Task",
+      "fields": [
+        {
+          "name": "id",
+          "type": "integer"
+        },
+        {
+          "name": "teamId",
+          "type": "integer"
+        },
+        {
+          "name": "title",
+          "type": "string"
+        },
+        {
+          "name": "assigneeId",
+          "type": "integer"
+        },
+        {
+          "name": "state",
+          "type": "State"
+        }
+      ]
+    },
+    {
+      "name": "ErrorResponse",
+      "fields": [
+        {
+          "name": "code",
+          "type": "string"
+        },
+        {
+          "name": "message",
+          "type": "string"
+        }
+      ]
+    }
+  ],
+  "endpoints": [
+    {
+      "method": "POST",
+      "path": "/api/register",
+      "access": "公开",
+      "input": "{username:string,password:string}",
+      "output": "User",
+      "errors": "400 参数无效，409 重名"
+    },
+    {
+      "method": "POST",
+      "path": "/api/login",
+      "access": "公开",
+      "input": "{username:string,password:string}",
+      "output": "User",
+      "errors": "401 凭据错误"
+    },
+    {
+      "method": "POST",
+      "path": "/api/logout",
+      "access": "已登录用户",
+      "input": "无",
+      "output": "void",
+      "errors": "401 会话无效"
+    },
+    {
+      "method": "GET",
+      "path": "/api/me",
+      "access": "已登录用户",
+      "input": "无",
+      "output": "User",
+      "errors": "401 会话无效"
+    },
+    {
+      "method": "POST",
+      "path": "/api/teams",
+      "access": "已登录用户",
+      "input": "{name:string}",
+      "output": "Team",
+      "errors": "400 参数无效"
+    },
+    {
+      "method": "GET",
+      "path": "/api/teams",
+      "access": "已登录用户",
+      "input": "无",
+      "output": "Team[]",
+      "errors": "401 会话无效"
+    },
+    {
+      "method": "GET",
+      "path": "/api/teams/:id/members",
+      "access": "已登录用户",
+      "input": "无",
+      "output": "User[]",
+      "errors": "403 非成员"
+    },
+    {
+      "method": "POST",
+      "path": "/api/teams/:id/members",
+      "access": "团队创建者",
+      "input": "{username:string}",
+      "output": "User",
+      "errors": "403 非创建者，404 用户不存在，409 已加入"
+    },
+    {
+      "method": "GET",
+      "path": "/api/teams/:id/tasks",
+      "access": "已登录用户",
+      "input": "mine?:boolean",
+      "output": "Task[]",
+      "errors": "403 非成员"
+    },
+    {
+      "method": "POST",
+      "path": "/api/teams/:id/tasks",
+      "access": "团队创建者",
+      "input": "{title:string,assigneeId:integer}",
+      "output": "Task",
+      "errors": "403 非创建者，400 非本团队成员"
+    },
+    {
+      "method": "PATCH",
+      "path": "/api/tasks/:id/assignee",
+      "access": "团队创建者",
+      "input": "{assigneeId:integer}",
+      "output": "Task",
+      "errors": "403 无权改派，400 不在团队"
+    },
+    {
+      "method": "PATCH",
+      "path": "/api/tasks/:id/state",
+      "access": "当前经办人",
+      "input": "{state:State}",
+      "output": "Task",
+      "errors": "403 非当前经办人，409 非法状态转换"
+    }
+  ],
+  "rules": [
+    "用户名全局唯一，密码至少 8 位。注册不自动登录，登录成功 200，退出立即失效。",
+    "创建者默认加入团队，列表仅返回当前用户所属团队，列表按 id 升序。mine 默认为 false。",
+    "任务初始 todo，只允许 todo 到 doing 再到 done。改派保留状态，旧经办人立即失去更新权限。不存在的资源返回 404。",
+    "请求和响应使用 JSON。创建成功返回 201，其他成功返回 200，void 返回 204。错误返回 ErrorResponse。未声明的路径不提供额外操作。",
+    "字符串输入去除首尾空白，必填文本不能为空。整数使用安全整数。列表为空返回空数组。服务重启保留已提交的业务记录。",
+    "使用不透明会话标识，HTTP-only Cookie，登录失败统一返回 401。密码仅存加盐哈希。所有受保护接口缺少有效会话返回 401，资源权限在服务端验证。"
+  ]
+}

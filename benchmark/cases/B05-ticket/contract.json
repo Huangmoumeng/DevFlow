@@ -1,0 +1,223 @@
+{
+  "summary": "多租户客服工单",
+  "enums": [
+    {
+      "name": "Role",
+      "values": [
+        "admin",
+        "customer",
+        "agent"
+      ]
+    },
+    {
+      "name": "Status",
+      "values": [
+        "open",
+        "assigned",
+        "resolved"
+      ]
+    }
+  ],
+  "objects": [
+    {
+      "name": "User",
+      "fields": [
+        {
+          "name": "id",
+          "type": "integer"
+        },
+        {
+          "name": "tenant",
+          "type": "string"
+        },
+        {
+          "name": "username",
+          "type": "string"
+        },
+        {
+          "name": "role",
+          "type": "Role"
+        }
+      ]
+    },
+    {
+      "name": "Ticket",
+      "fields": [
+        {
+          "name": "id",
+          "type": "integer"
+        },
+        {
+          "name": "title",
+          "type": "string"
+        },
+        {
+          "name": "body",
+          "type": "string"
+        },
+        {
+          "name": "ownerId",
+          "type": "integer"
+        },
+        {
+          "name": "agentId",
+          "type": "integer?"
+        },
+        {
+          "name": "status",
+          "type": "Status"
+        }
+      ]
+    },
+    {
+      "name": "Message",
+      "fields": [
+        {
+          "name": "id",
+          "type": "integer"
+        },
+        {
+          "name": "authorId",
+          "type": "integer"
+        },
+        {
+          "name": "body",
+          "type": "string"
+        }
+      ]
+    },
+    {
+      "name": "Detail",
+      "fields": [
+        {
+          "name": "ticket",
+          "type": "Ticket"
+        },
+        {
+          "name": "messages",
+          "type": "Message[]"
+        }
+      ]
+    },
+    {
+      "name": "ErrorResponse",
+      "fields": [
+        {
+          "name": "code",
+          "type": "string"
+        },
+        {
+          "name": "message",
+          "type": "string"
+        }
+      ]
+    }
+  ],
+  "endpoints": [
+    {
+      "method": "POST",
+      "path": "/api/tenants",
+      "access": "公开",
+      "input": "{tenant:string,username:string,password:string}",
+      "output": "User",
+      "errors": "400 非法参数，409 租户已存在"
+    },
+    {
+      "method": "POST",
+      "path": "/api/login",
+      "access": "公开",
+      "input": "{tenant:string,username:string,password:string}",
+      "output": "User",
+      "errors": "401 凭据错误"
+    },
+    {
+      "method": "POST",
+      "path": "/api/logout",
+      "access": "已登录用户",
+      "input": "无",
+      "output": "void",
+      "errors": "401 会话无效"
+    },
+    {
+      "method": "GET",
+      "path": "/api/me",
+      "access": "已登录用户",
+      "input": "无",
+      "output": "User",
+      "errors": "401 会话无效"
+    },
+    {
+      "method": "POST",
+      "path": "/api/users",
+      "access": "管理员",
+      "input": "{username:string,password:string,role:customer|agent}",
+      "output": "User",
+      "errors": "400 非法角色，403 非管理员，409 重名"
+    },
+    {
+      "method": "POST",
+      "path": "/api/tickets",
+      "access": "客户",
+      "input": "{title:string,body:string}",
+      "output": "Ticket",
+      "errors": "400 参数无效，403 非客户"
+    },
+    {
+      "method": "GET",
+      "path": "/api/tickets",
+      "access": "已登录用户",
+      "input": "status?:Status",
+      "output": "Ticket[]",
+      "errors": "400 参数无效"
+    },
+    {
+      "method": "GET",
+      "path": "/api/tickets/:id",
+      "access": "已登录用户",
+      "input": "无",
+      "output": "Detail",
+      "errors": "403 无权查看，404 不存在"
+    },
+    {
+      "method": "POST",
+      "path": "/api/tickets/:id/claim",
+      "access": "本租户客服",
+      "input": "无",
+      "output": "Ticket",
+      "errors": "403 非客服，409 已被抢或状态错误"
+    },
+    {
+      "method": "POST",
+      "path": "/api/tickets/:id/messages",
+      "access": "提交者或当前经办人",
+      "input": "{body:string}",
+      "output": "Message",
+      "errors": "403 无权限，409 工单已解决"
+    },
+    {
+      "method": "POST",
+      "path": "/api/tickets/:id/resolve",
+      "access": "经办客服",
+      "input": "无",
+      "output": "Ticket",
+      "errors": "403 非经办人，409 状态错误"
+    },
+    {
+      "method": "POST",
+      "path": "/api/tickets/:id/reopen",
+      "access": "提交客户",
+      "input": "无",
+      "output": "Ticket",
+      "errors": "403 非本人，409 状态错误"
+    }
+  ],
+  "rules": [
+    "租户名唯一，用户名租户内唯一，密码至少 8 位。注册租户不自动登录，登录和状态变更成功返回 200。",
+    "资源不存在或跨租户统一返回 404。租户、用户和角色从会话推导，忽略请求中伪造的身份。",
+    "管理员只读本租户全部工单，客户只读自己提交的，客服可见本租户 open 和自己经办的。按权限过滤后再按状态筛选，工单 id 降序，留言 id 升序。",
+    "新建 open 且 agentId=null。抢单须原子地从 open 改成 assigned 并记录经办人，竞争失败返回 409。assigned 可解决为 resolved，保留经办人；重开恢复 open、清空经办人、保留留言。",
+    "请求和响应使用 JSON。创建成功返回 201，其他成功返回 200，void 返回 204。错误返回 ErrorResponse。未声明的路径不提供额外操作。",
+    "字符串输入去除首尾空白，必填文本不能为空。整数使用安全整数。列表为空返回空数组。服务重启保留已提交的业务记录。",
+    "使用不透明会话标识，HTTP-only Cookie，登录失败统一返回 401。密码仅存加盐哈希。所有受保护接口缺少有效会话返回 401，资源权限在服务端验证。"
+  ]
+}

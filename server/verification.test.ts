@@ -15,6 +15,7 @@ const success: Verification = {
   checks: checkNames.map((stage) => ({ stage, ms: 1 })),
   ms: 6,
 };
+const obsolete = "frontend/src/obsolete.ts";
 function setup() {
   const flow = buildProject("files", "test");
   flow.execution!.verifyProject = true;
@@ -38,10 +39,19 @@ function setup() {
     if (step.format === "files") {
       const bundle = demoFiles(step.role === "web", c!.round);
       if (step.role === "web" && c?.round === 1)
-        bundle.files[0].content += "\nconst bad: number = 'broken';";
+        bundle.files.push({
+          path: obsolete,
+          content: "const bad: number = 'broken';",
+        });
       if (c?.round === 2) {
-        if (step.role === "web") assert.match(c.feedback!, /TS2322/);
-        else {
+        if (step.role === "web") {
+          assert.match(c.feedback!, /TS2322/);
+          return JSON.stringify({
+            summary: "移除废弃模块",
+            files: [],
+            deleted: [obsolete],
+          });
+        } else {
           assert.match(c.feedback!, /TS2304/);
           assert.doesNotMatch(c.feedback!, /TS2322/);
         }
@@ -75,16 +85,25 @@ async function rework(verify: Verifier) {
   assert.deepEqual(decisions[0].decision?.targets, ["n2"]);
   assert.match(decisions[0].decision!.feedback, /TS2322/);
   assert.equal(decisions[1].branch, "pass");
+  assert.deepEqual(
+    decisions[1].verification?.checks.map((c) => c.stage),
+    checkNames,
+  );
+  assert.ok(
+    decisions[1].verification?.checks.every((c) => c.error === undefined),
+  );
   assert.equal(calls.filter((x) => x === "api").length, 1);
   assert.equal(calls.filter((x) => x === "web").length, 2);
   assert.equal(calls.filter((x) => x === "condition").length, 1);
   const output = assembleProject(flow, events, "ok");
   assert.equal(output.execution, "passed");
   assert.ok(output.contents["frontend/src/style.css"]);
-  assert.equal(
-    JSON.parse(output.contents["manifest.json"]).execution,
-    "passed",
-  );
+  assert.equal(Object.hasOwn(output.contents, obsolete), false);
+  const manifest = JSON.parse(output.contents["manifest.json"]);
+  assert.equal(manifest.execution, "passed");
+  assert.deepEqual(manifest.deletions, [
+    { path: obsolete, nodeId: "n2", round: 2 },
+  ]);
 }
 const failure: Verification = {
   checks: [
@@ -112,9 +131,7 @@ test("backend diagnostics do not regenerate the frontend", async () => {
   assert.equal(calls.filter((c) => c === "api").length, 2);
 });
 test("target only failed file writer, recheck before model review", () =>
-  rework(async (files) =>
-    files["frontend/src/App.tsx"].includes("const bad") ? failure : success,
-  ));
+  rework(async (files) => (files[obsolete] ? failure : success)));
 test("verification unavailable stops without rewriting files; resume rechecks", async () => {
   const { events, run, calls } = setup();
   await assert.rejects(run(), { code: "verification_unavailable" });

@@ -1,0 +1,138 @@
+{
+  "summary": "个人记账系统",
+  "enums": [
+    {
+      "name": "Direction",
+      "values": [
+        "income",
+        "expense"
+      ]
+    }
+  ],
+  "objects": [
+    {
+      "name": "Entry",
+      "fields": [
+        {
+          "name": "id",
+          "type": "integer"
+        },
+        {
+          "name": "direction",
+          "type": "Direction"
+        },
+        {
+          "name": "cents",
+          "type": "integer"
+        },
+        {
+          "name": "category",
+          "type": "string"
+        },
+        {
+          "name": "date",
+          "type": "string"
+        },
+        {
+          "name": "note",
+          "type": "string?"
+        }
+      ]
+    },
+    {
+      "name": "CategoryTotal",
+      "fields": [
+        {
+          "name": "category",
+          "type": "string"
+        },
+        {
+          "name": "cents",
+          "type": "integer"
+        }
+      ]
+    },
+    {
+      "name": "Summary",
+      "fields": [
+        {
+          "name": "income",
+          "type": "integer"
+        },
+        {
+          "name": "expense",
+          "type": "integer"
+        },
+        {
+          "name": "balance",
+          "type": "integer"
+        },
+        {
+          "name": "categories",
+          "type": "CategoryTotal[]"
+        }
+      ]
+    },
+    {
+      "name": "ErrorResponse",
+      "fields": [
+        {
+          "name": "code",
+          "type": "string"
+        },
+        {
+          "name": "message",
+          "type": "string"
+        }
+      ]
+    }
+  ],
+  "endpoints": [
+    {
+      "method": "GET",
+      "path": "/api/entries",
+      "access": "本地单用户",
+      "input": "month:YYYY-MM, category?:string",
+      "output": "Entry[]",
+      "errors": "400 参数无效"
+    },
+    {
+      "method": "POST",
+      "path": "/api/entries",
+      "access": "本地单用户",
+      "input": "{direction:Direction,cents:integer,category:string,date:YYYY-MM-DD,note?:string}",
+      "output": "Entry",
+      "errors": "400 参数无效"
+    },
+    {
+      "method": "PUT",
+      "path": "/api/entries/:id",
+      "access": "本地单用户",
+      "input": "与 POST entries 相同，全量替换",
+      "output": "Entry",
+      "errors": "400 参数无效，404 记录不存在"
+    },
+    {
+      "method": "DELETE",
+      "path": "/api/entries/:id",
+      "access": "本地单用户",
+      "input": "无",
+      "output": "void",
+      "errors": "404 记录不存在"
+    },
+    {
+      "method": "GET",
+      "path": "/api/summary",
+      "access": "本地单用户",
+      "input": "month:YYYY-MM",
+      "output": "Summary",
+      "errors": "400 参数无效"
+    }
+  ],
+  "rules": [
+    "金额及汇总单位为分，cents 必须是正整数。date 是真实公历日期，按日期倒序、id 倒序排列。分类精确匹配。",
+    "统计只按月份，不受列表分类筛选影响。balance=income-expense，categories 只统计支出，按分类升序。空月金额为 0。",
+    "请求和响应使用 JSON。创建成功返回 201，其他成功返回 200，void 返回 204。错误返回 ErrorResponse。未声明的路径不提供额外操作。",
+    "字符串输入去除首尾空白，必填文本不能为空。整数使用安全整数。列表为空返回空数组。服务重启保留已提交的业务记录。"
+  ]
+}

@@ -3,6 +3,7 @@ dist/
 .env*
 !.env.example
 .data/
+benchmarks/
 *.sqlite*
 *.log
 coverage/

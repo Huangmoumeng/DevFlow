@@ -1,0 +1,13 @@
+{
+  "version": 1,
+  "track": "fixed-contract",
+  "promptVersion": "files-p2.1",
+  "thinkingEffort": "low",
+  "maxRevisions": 1,
+  "temperature": 0,
+  "ratesCnyPerMillion": {
+    "input": 2,
+    "cached": 0.04,
+    "output": 8
+  }
+}

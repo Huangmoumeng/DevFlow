@@ -2,6 +2,7 @@ import { spawn } from "node:child_process";
 import { readFileSync } from "node:fs";
 import { checksSchema, type Verification } from "../shared/verification.ts";
 import { ExecutionFailure } from "./failures.ts";
+import { wslDistro } from "./wsl.ts";
 
 export type Verifier = (
   files: Record<string, string>,
@@ -13,7 +14,9 @@ export type Verifier = (
 const launch = `set -eu
 cd "$HOME/.local/share/devflow/verify-v1"
 ulimit -t 90 -n 1024 -f 65536
-exec /usr/bin/timeout -k 2 110 bin/bwrap --unshare-all --die-with-parent --new-session --clearenv --cap-drop ALL \\
+bwrap=bin/bwrap
+if test -x /usr/bin/bwrap; then bwrap=/usr/bin/bwrap; fi
+exec /usr/bin/timeout -k 2 110 "$bwrap" --unshare-all --die-with-parent --new-session --clearenv --cap-drop ALL \\
  --setenv PATH /runtime/bin:/usr/bin --setenv HOME /tmp --setenv LANG C.UTF-8 \\
  --ro-bind /usr /usr --symlink usr/lib /lib --symlink usr/lib64 /lib64 --symlink usr/bin /bin \\
  --proc /proc --dev /dev --size 268435456 --tmpfs /tmp --size 67108864 --tmpfs /dev/shm \\
@@ -40,6 +43,8 @@ export const verifyProject: Verifier = async (files, signal) => {
   if (Buffer.byteLength(input) > 8 * 1024 * 1024)
     throw new ExecutionFailure("verification_size");
   const win = process.platform === "win32";
+  const distro = win ? await wslDistro() : undefined;
+  signal.throwIfAborted();
   const args = [
     "/bin/bash",
     "--noprofile",
@@ -51,7 +56,7 @@ export const verifyProject: Verifier = async (files, signal) => {
   ];
   const child = spawn(
     win ? "wsl.exe" : args.shift()!,
-    win ? ["-d", "Ubuntu", "--cd", "~", "--exec", ...args] : args,
+    win ? ["-d", distro!, "--cd", "~", "--exec", ...args] : args,
     {
       env: win
         ? {

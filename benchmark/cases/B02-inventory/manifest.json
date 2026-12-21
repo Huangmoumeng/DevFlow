@@ -1,0 +1,12 @@
+{
+  "id": "B02",
+  "name": "仓库库存台账",
+  "version": 1,
+  "difficulty": "medium",
+  "holdout": false,
+  "focus": [
+    "事务",
+    "并发出库",
+    "筛选分页"
+  ]
+}

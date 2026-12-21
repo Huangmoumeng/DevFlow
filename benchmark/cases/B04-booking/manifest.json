@@ -1,0 +1,12 @@
+{
+  "id": "B04",
+  "name": "会议室预约系统",
+  "version": 1,
+  "difficulty": "hard",
+  "holdout": false,
+  "focus": [
+    "时间边界",
+    "原子冲突检查",
+    "取消状态"
+  ]
+}

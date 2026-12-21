@@ -1,0 +1,118 @@
+{
+  "summary": "会议室预约系统",
+  "enums": [
+    {
+      "name": "Status",
+      "values": [
+        "active",
+        "cancelled"
+      ]
+    }
+  ],
+  "objects": [
+    {
+      "name": "Room",
+      "fields": [
+        {
+          "name": "id",
+          "type": "integer"
+        },
+        {
+          "name": "name",
+          "type": "string"
+        }
+      ]
+    },
+    {
+      "name": "Booking",
+      "fields": [
+        {
+          "name": "id",
+          "type": "integer"
+        },
+        {
+          "name": "roomId",
+          "type": "integer"
+        },
+        {
+          "name": "title",
+          "type": "string"
+        },
+        {
+          "name": "start",
+          "type": "datetime"
+        },
+        {
+          "name": "end",
+          "type": "datetime"
+        },
+        {
+          "name": "status",
+          "type": "Status"
+        }
+      ]
+    },
+    {
+      "name": "ErrorResponse",
+      "fields": [
+        {
+          "name": "code",
+          "type": "string"
+        },
+        {
+          "name": "message",
+          "type": "string"
+        }
+      ]
+    }
+  ],
+  "endpoints": [
+    {
+      "method": "POST",
+      "path": "/api/rooms",
+      "access": "本地单用户",
+      "input": "{name:string}",
+      "output": "Room",
+      "errors": "400 参数无效，409 重名"
+    },
+    {
+      "method": "GET",
+      "path": "/api/rooms",
+      "access": "本地单用户",
+      "input": "无",
+      "output": "Room[]",
+      "errors": "500 内部错误"
+    },
+    {
+      "method": "POST",
+      "path": "/api/bookings",
+      "access": "本地单用户",
+      "input": "{roomId:integer,title:string,start:datetime,end:datetime}",
+      "output": "Booking",
+      "errors": "400 时间无效，404 会议室不存在，409 时间冲突"
+    },
+    {
+      "method": "GET",
+      "path": "/api/bookings",
+      "access": "本地单用户",
+      "input": "date:YYYY-MM-DD,roomId?:integer",
+      "output": "Booking[]",
+      "errors": "400 日期无效，404 会议室不存在"
+    },
+    {
+      "method": "POST",
+      "path": "/api/bookings/:id/cancel",
+      "access": "本地单用户",
+      "input": "无",
+      "output": "Booking",
+      "errors": "404 预约不存在，409 已取消"
+    }
+  ],
+  "rules": [
+    "时间统一为 UTC ISO 8601，精确到分钟，秒和毫秒必须为零。允许历史日期，开始必须早于结束且同一 UTC 日。",
+    "同一会议室仅 active 参与冲突判断。区间左闭右开，重叠检查与写入位于同一事务。不同会议室可同时预约。",
+    "会议室按 id 升序，预约按 start、id 升序，包含已取消项。新建为 active，取消成功返回 200，状态改为 cancelled。",
+    "请求和响应使用 JSON。创建成功返回 201，其他成功返回 200，void 返回 204。错误返回 ErrorResponse。未声明的路径不提供额外操作。",
+    "字符串输入去除首尾空白，必填文本不能为空。整数使用安全整数。列表为空返回空数组。服务重启保留已提交的业务记录。"
+  ]
+}

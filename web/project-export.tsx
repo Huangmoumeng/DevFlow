@@ -35,7 +35,9 @@ export function FileRound({ text }: { text: string }) {
       <details onToggle={(e) => set(e.currentTarget.open)}>
         <summary>
           {data.summary} · {data.files.length} 个文件
+          {!!data.deleted?.length && " · 已删除 " + data.deleted.length + " 个"}
         </summary>
+        {!!data.deleted?.length && <p>本轮已删除 {data.deleted.join("、")}</p>}
         {open && (
           <Tree
             contents={Object.fromEntries(

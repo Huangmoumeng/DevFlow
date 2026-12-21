@@ -1,7 +1,11 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import { buildProject } from "../shared/project.ts";
-import { assembleProject, mergeFiles } from "../shared/project-files.ts";
+import {
+  assembleProject,
+  mergeFiles,
+  projectContents,
+} from "../shared/project-files.ts";
 import {
   runEventSchema,
   validateGraph,
@@ -15,6 +19,11 @@ import { responseFormat } from "./structured.ts";
 test("model wire schema constrains each file writer to its own sources", () => {
   for (const role of ["web", "api"] as const) {
     const schema = JSON.parse(JSON.stringify(responseFormat("files", role)));
+    assert.ok(schema.json_schema.schema.required.includes("deleted"));
+    assert.equal(
+      schema.json_schema.schema.properties.deleted.items.pattern,
+      schema.json_schema.schema.properties.files.items.properties.path.pattern,
+    );
     const rule = new RegExp(
       schema.json_schema.schema.properties.files.items.properties.path.pattern,
     );
@@ -77,6 +86,44 @@ test("project writers enforce ownership, complete entries and portable paths", (
   delete flow.steps.find((s) => s.role === "api")!.format;
   assert.throws(() => validateGraph(flow), /项目文件/);
 });
+test("deletions must match a previous file exactly, may not remove an entry or collide with writes", () => {
+  const first = mergeFiles("web", demoFiles(true, 1));
+  const path = "frontend/src/style.css";
+  const remove = { summary: "remove", files: [], deleted: [path] };
+  const next = mergeFiles("web", remove, first);
+  assert.deepEqual(next.files, [first.files[0]]);
+  assert.equal(first.files.length, 2);
+  assert.throws(() => mergeFiles("web", remove));
+  assert.throws(() => mergeFiles("web", remove, next));
+  assert.throws(() =>
+    mergeFiles("web", { ...remove, files: [first.files[1]] }, first),
+  );
+  assert.throws(() =>
+    mergeFiles(
+      "web",
+      { ...remove, files: [{ path: "frontend/src/Style.css", content: "x" }] },
+      first,
+    ),
+  );
+  for (const deleted of [
+    [],
+    [path, path],
+    ["frontend/src/App.tsx"],
+    ["frontend/src/STYLE.css"],
+    ["frontend/src/main.tsx"],
+    ["frontend/src/../src/style.css"],
+    ["backend/src/index.ts"],
+  ]) {
+    assert.throws(() => mergeFiles("web", { ...remove, deleted }, first));
+  }
+  const restored = mergeFiles(
+    "web",
+    { summary: "restore", files: [first.files[1]] },
+    next,
+  );
+  assert.equal(restored.files.length, 2);
+  assert.equal(restored.deleted, undefined);
+});
 test("approval, invalid output repair and targeted revision retain files and provenance", async () => {
   const flow = buildProject("files", "example");
   const events: RunEvent[] = [];
@@ -87,9 +134,17 @@ test("approval, invalid output repair and targeted revision retain files and pro
     assert.deepEqual(c?.contract, approved);
     if (s.role === "web") {
       if (++calls === 1) return "{}";
-      if (c?.round === 1) return JSON.stringify(demoFiles(true, 1));
+      if (c?.round === 1) {
+        const draft = demoFiles(true, 1);
+        draft.files.push({
+          path: "frontend/src/old.ts",
+          content: "export const old = 1;",
+        });
+        return JSON.stringify(draft);
+      }
       return JSON.stringify({
         summary: "revision",
+        deleted: ["frontend/src/old.ts"],
         files: [
           {
             path: "frontend/src/App.tsx",
@@ -137,6 +192,26 @@ test("approval, invalid output repair and targeted revision retain files and pro
   assert.equal(accepted, true);
   assert.deepEqual(JSON.parse(contents["shared/contract.json"]), approved);
   const manifest = JSON.parse(contents["manifest.json"]);
+  const old = "frontend/src/old.ts";
+  assert.equal(Object.hasOwn(contents, old), false);
+  assert.equal(
+    manifest.files.some((f: { path: string }) => f.path === old),
+    false,
+  );
+  assert.deepEqual(manifest.deletions, [{ path: old, nodeId: "n2", round: 2 }]);
+  const snapshots = events.filter((e) => e.id === "n2" && e.type === "done");
+  assert.ok(snapshots[0].text!.includes(old));
+  assert.deepEqual(JSON.parse(snapshots[1].text!).deleted, [old]);
+  const latest = projectContents(
+    flow,
+    events.filter((e) => e !== snapshots[0]),
+    approved,
+  );
+  assert.equal(Object.hasOwn(latest, old), false);
+  assert.equal(
+    latest["frontend/src/style.css"],
+    contents["frontend/src/style.css"],
+  );
   for (const [path, round] of [
     ["frontend/src/style.css", 1],
     ["frontend/src/App.tsx", 2],
