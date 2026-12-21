@@ -45,6 +45,7 @@ import { demoAgent, execute, modelAgent } from "./engine.ts";
 import { supportsThinkingSwitch } from "../shared/tokens.ts";
 import { callTimeoutMs } from "../shared/execution.ts";
 import { executionClock } from "./execution-clock.ts";
+import { workflowBudget } from "./budget.ts";
 
 export function createApp(env: NodeJS.ProcessEnv = process.env) {
   const folder = resolve(root, env.DEVFLOW_DATA_DIR || ".data");
@@ -482,8 +483,19 @@ export function createApp(env: NodeJS.ProcessEnv = process.env) {
     // A graph error can close the run before a cancelled sibling's promise
     // settles. Snapshot only requests already dispatched; never infer usage.
     const inFlight = new Map<string, () => NodeMetric>();
+    const rates = run.flow.execution?.costBudget;
     const measure = () =>
-      summarizeMetrics(metrics, priorMs + performance.now() - began);
+      summarizeMetrics(
+        rates
+          ? [
+              ...metrics,
+              ...Array.from(inFlight.values(), (snapshot) => snapshot()).filter(
+                (m) => m.requests || m.priorTruncation,
+              ),
+            ]
+          : metrics,
+        priorMs + performance.now() - began,
+      );
     let collecting = true;
     const callMs = callTimeoutMs(env.OPENAI_TIMEOUT_MS, run.flow.execution);
     const clock = executionClock(
@@ -514,6 +526,14 @@ export function createApp(env: NodeJS.ProcessEnv = process.env) {
     }
     let executionError: string | undefined;
     try {
+      const reserve =
+        rates &&
+        workflowBudget(rates, run.metrics?.budgetCny, () => {
+          if (!collecting || controller.signal.aborted)
+            throw new ExecutionFailure("cancelled");
+          run.metrics = measure();
+          store.checkpoint(run);
+        });
       const local = demoAgent(repository);
       const staticId = run.flow.steps.find((s) => s.role === "static")?.id;
       const agents = new Map<string, ReturnType<typeof modelAgent>>();
@@ -539,6 +559,9 @@ export function createApp(env: NodeJS.ProcessEnv = process.env) {
             agent = modelAgent(config, repository, staticId, {
               ...run.flow.execution,
               ...override,
+              ...(override ? { dynamicTokens: false } : {}),
+              reserve,
+              onRetry: () => clock.progress(),
             });
             agents.set(key, agent);
           }
@@ -626,7 +649,7 @@ export function createApp(env: NodeJS.ProcessEnv = process.env) {
       clock.stop();
       for (const snapshot of inFlight.values()) {
         const metric = snapshot();
-        if (metric.requests) metrics.push(metric);
+        if (metric.requests || metric.priorTruncation) metrics.push(metric);
       }
       inFlight.clear();
     }

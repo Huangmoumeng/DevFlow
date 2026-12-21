@@ -9,6 +9,8 @@ import {
 import { modelRole, usesModel, type Flow } from "../shared/flow";
 import type { Catalog } from "../shared/models";
 import "./project.css";
+import { BudgetSettings } from "./budget-settings";
+import { costBudgetSchema, type ExecutionSettings } from "../shared/execution";
 
 export function ProjectStart({
   flow,
@@ -29,6 +31,10 @@ export function ProjectStart({
   const [mode, choose] = useState<ProjectMode>("standard");
   const [task, describe] = useState("");
   const [profile, pick] = useState("");
+  const [settings, setSettings] = useState<ExecutionSettings>({});
+  const invalidBudget = !costBudgetSchema
+    .optional()
+    .safeParse(settings.costBudget).success;
   const [error, report] = useState("");
   const preset = projectModes[mode];
   const [previews, setPreviews] = useState<Partial<Record<ProjectMode, Flow>>>(
@@ -69,6 +75,7 @@ export function ProjectStart({
     choose(next);
   }
   function open() {
+    setSettings({});
     const active = new Set(flow.steps.filter(modelRole).map((s) => s.modelId));
     const current = active.size === 1 ? [...active][0] : undefined;
     pick(
@@ -91,10 +98,13 @@ export function ProjectStart({
     if (locked) dialog.current?.close();
   }, [locked]);
   function create(start: boolean) {
-    if (!project?.task || locked || hasFiles) return;
+    if (!project?.task || locked || hasFiles || invalidBudget) return;
     try {
       dialog.current?.close();
-      apply(project, start);
+      apply(
+        { ...project, execution: { ...project.execution, ...settings } },
+        start,
+      );
     } catch {
       report("未能创建项目，请检查需求和模型配置。");
     }
@@ -196,8 +206,12 @@ export function ProjectStart({
             全部恢复跟随
           </button>
         </details>
+        <BudgetSettings
+          value={{ ...project?.execution, ...settings }}
+          change={(patch) => setSettings({ ...settings, ...patch })}
+        />
         <p>
-          沿用模型思考设置。契约 {preset.contract.toLocaleString()}、前端{" "}
+          单次上限为契约 {preset.contract.toLocaleString()}、前端{" "}
           {preset.development.toLocaleString()}、后端{" "}
           {preset.backend.toLocaleString()}、验收{" "}
           {preset.review.toLocaleString()} Token / 次。
@@ -213,12 +227,15 @@ export function ProjectStart({
         </p>
         {error && <p role="alert">{error}</p>}
         <div className="project-actions">
-          <button disabled={!task.trim()} onClick={() => create(false)}>
+          <button
+            disabled={!task.trim() || invalidBudget}
+            onClick={() => create(false)}
+          >
             生成画布并自定义
           </button>
           <button
             className="primary"
-            disabled={!task.trim()}
+            disabled={!task.trim() || invalidBudget}
             onClick={() => create(true)}
           >
             {paid ? "创建并运行" : "创建并演示"}

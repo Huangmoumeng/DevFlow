@@ -15,6 +15,7 @@ import {
 } from "../shared/templates";
 import { ModelPicker, ModelSettings, type ModelPickerProps } from "./models";
 import { NodeLimit, ResumeButton } from "./output-limit";
+import { BudgetSettings } from "./budget-settings";
 import { ExecutionPanel } from "./execution-settings";
 import { ProjectStart } from "./project";
 import type { Catalog } from "../shared/models";
@@ -265,13 +266,22 @@ function Usage({
         ? " · 估算 USD " +
           m.estimatedUsd.toFixed(6) +
           (partial ? "（仅含已计价节点）" : "")
-        : m.measuredResponses > 0
+        : m.measuredResponses > 0 && !flow.execution?.costBudget
           ? " · 未配置单价"
           : ""}
+      {flow.execution?.costBudget && (
+        <>
+          <br />
+          预算已用 ¥{(m.budgetCny ?? 0).toFixed(4)} / ¥
+          {flow.execution.costBudget.limit}
+          {m.nodes.some((n) => n.reservedCny) && "（含未结算预扣）"}
+        </>
+      )}
       {truncated.length > 0 && (
         <>
           <br />
-          累计截断 {truncated.length} 次 ·{" "}
+          累计截断 {truncated.length} 次，自动重试{" "}
+          {m.nodes.filter((n) => n.truncationRetry && n.requests).length} 次 ·{" "}
           {[
             ...new Set(
               truncated.map(
@@ -826,6 +836,11 @@ function Studio() {
                 {n.reasoningTokens !== undefined &&
                   " · 其中推理 " + n.reasoningTokens}
                 {n.thinkingDisabled && " · 已请求关闭思考"}
+                {n.thinkingEffort && " · 思考强度 " + n.thinkingEffort}
+                {n.truncationRetry &&
+                  (n.requests ? " · 截断重试" : " · 重试未发送")}
+                {n.budgetCny !== undefined &&
+                  " · 预算占用 ¥" + n.budgetCny.toFixed(5)}
                 {n.formatMode === "schema" && " · 已请求 JSON Schema"}
                 {n.formatMode === "unsupported" &&
                   " · 接口不支持 Schema，已用提示词"}
@@ -1164,6 +1179,13 @@ function Studio() {
                         ? "本地规则检查，不会调用外部模型。"
                         : "本地固定样例，不会调用外部模型。"}
                 </p>
+                <BudgetSettings
+                  value={execution ?? {}}
+                  locked={locked}
+                  change={(patch) =>
+                    setExecution((current) => ({ ...current, ...patch }))
+                  }
+                />
                 <ExecutionPanel
                   eligible={
                     selection.files.length

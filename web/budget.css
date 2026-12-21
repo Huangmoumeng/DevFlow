@@ -1,0 +1,60 @@
+.budget-panel {
+  margin: 12px 0;
+  padding: 10px 12px;
+  border-radius: 10px;
+  border: 1px solid var(--border);
+  font-size: 13px;
+}
+.budget-panel summary {
+  color: var(--accent);
+  cursor: pointer;
+  font-weight: 600;
+}
+.budget-panel summary small {
+  display: block;
+  font-size: 12px;
+  color: #57647e;
+  font-weight: 400;
+  margin-top: 5px;
+}
+.budget-panel fieldset {
+  border: 0;
+  margin: 8px 0 0;
+  padding: 0;
+  min-width: 0;
+}
+.budget-panel fieldset label {
+  display: block;
+  margin: 8px 0;
+  font-weight: 500;
+}
+.budget-panel fieldset input[type="checkbox"] {
+  width: auto;
+  margin: 0 7px 0 0;
+  vertical-align: middle;
+}
+.budget-panel p {
+  line-height: 1.6;
+  font-size: 12px;
+  color: #57647e;
+}
+.budget-panel p[role="alert"] {
+  color: #b32927;
+}
+.budget-panel select,
+.budget-panel input[type="number"] {
+  display: block;
+  width: 100%;
+  border: 1px solid var(--border);
+  border-radius: 7px;
+  background: #fbfcfe;
+  color: inherit;
+  font: inherit;
+  padding: 7px;
+  margin-top: 5px;
+}
+.budget-fields {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(152px, 100%), 1fr));
+  gap: 0 10px;
+}

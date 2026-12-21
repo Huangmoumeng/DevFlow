@@ -837,6 +837,144 @@ function reply(
   );
 }
 
+const budgetJob = {
+  task: "提炼一项需求",
+  steps: [{ ...example.steps[0], maxOutputTokens: 20480 }],
+  links: [],
+  execution: {
+    dynamicTokens: true,
+    retryTruncated: true,
+    thinkingEffort: "high",
+    costBudget: { limit: 1, input: 2, cached: 0.04, output: 8 },
+  },
+};
+test("truncated calls adapt once, keep reasoning enabled and charge both responses", async (t) => {
+  const requests: any[] = [];
+  const api = await setup(
+    t,
+    async (req, res) => {
+      let body = "";
+      for await (const chunk of req) body += chunk;
+      requests.push(JSON.parse(body));
+      if (requests.length === 1) return reply(res, "partial", "length", 8192);
+      reply(res, "完成", "stop", 1500);
+    },
+    undefined,
+    { OPENAI_MODEL: "deepseek-v4.1-flash-1017" },
+  );
+  const result = await readRun(await api.request("runs", "POST", budgetJob));
+  assert.equal(result.terminal.type, "saved");
+  assert.equal(requests.length, 2);
+  assert.ok(requests[0].max_tokens < 20480);
+  assert.equal(requests[1].max_tokens, 20480);
+  for (const req of requests) {
+    assert.equal(req.thinking.type, "enabled");
+    assert.equal(req.reasoning_effort, "high");
+  }
+  assert.doesNotMatch(JSON.stringify(requests[1]), /partial/);
+  const m = (await api.history())[0].metrics!;
+  assert.deepEqual(
+    [m.inputTokens, m.outputTokens, m.requests, m.retries],
+    [200, 9692, 2, 1],
+  );
+  assert.equal(m.nodes[0].truncated, true);
+  assert.equal(m.nodes[1].truncationRetry, true);
+  assert.ok(Math.abs(m.budgetCny! - (200 * 2 + 9692 * 8) / 1e6) < 1e-10);
+});
+test("missing usage keeps the reservation and blocks a retry even after restart", async (t) => {
+  captureFailures(t);
+  let calls = 0;
+  const api = await setup(t, (req, res) => {
+    req.resume();
+    calls++;
+    reply(res, "partial", "length");
+  });
+  const job = {
+    ...budgetJob,
+    execution: {
+      ...budgetJob.execution,
+      dynamicTokens: false,
+      costBudget: { ...budgetJob.execution.costBudget, limit: 0.25 },
+    },
+  };
+  const first = await readRun(await api.request("runs", "POST", job));
+  assert.equal(first.events.at(-1)?.code, "budget_exceeded");
+  const [record] = await api.history();
+  const held = record.metrics?.nodes[0].reservedCny;
+  assert.ok(held && held > 0.16);
+  await api.restart();
+  const second = await readRun(
+    await api.request("runs/" + record.id + "/resume", "POST", {
+      attempt: 1,
+      revision: record.checkpoint!.index!.revision,
+    }),
+  );
+  assert.equal(second.events.at(-1)?.code, "budget_exceeded");
+  assert.equal(calls, 1);
+  assert.equal((await api.history())[0].metrics?.budgetCny, held);
+});
+
+test("parallel requests share the cap, drain the paid branch, then reuse it after restart", async (t) => {
+  captureFailures(t);
+  let calls = 0;
+  const api = await setup(t, (req, res) => {
+    req.resume();
+    calls++;
+    setTimeout(() => reply(res, "完成", "stop", 100), 100);
+  });
+  const job = {
+    ...budgetJob,
+    steps: [...budgetJob.steps, { ...budgetJob.steps[0], id: "n2" }],
+    execution: {
+      ...budgetJob.execution,
+      dynamicTokens: false,
+      costBudget: { ...budgetJob.execution.costBudget, limit: 0.25 },
+    },
+  };
+  const first = await readRun(await api.request("runs", "POST", job));
+  assert.equal(first.events.at(-1)?.code, "budget_exceeded");
+  assert.equal(first.events.filter((e) => e.type === "done").length, 1);
+  assert.equal(calls, 1);
+  const [record] = await api.history();
+  assert.equal(record.metrics?.requests, 1);
+  await api.restart();
+  const second = await readRun(
+    await api.request("runs/" + record.id + "/resume", "POST", {
+      attempt: 1,
+      revision: record.checkpoint!.index!.revision,
+    }),
+  );
+  assert.equal(second.terminal.type, "saved");
+  assert.equal(calls, 2);
+  assert.equal((await api.history())[0].metrics?.budgetCny, 0.002);
+});
+
+test("auto retry stops after a second truncation, without sending DeepSeek options to another model", async (t) => {
+  captureFailures(t);
+  const bodies: string[] = [];
+  const api = await setup(t, async (req, res) => {
+    let body = "";
+    for await (const chunk of req) body += chunk;
+    bodies.push(body);
+    reply(res, "partial", "length", 128);
+  });
+  const result = await readRun(
+    await api.request("runs", "POST", {
+      ...budgetJob,
+      steps: [{ ...budgetJob.steps[0], maxOutputTokens: 128 }],
+    }),
+  );
+  assert.equal(result.events.at(-1)?.code, "truncated");
+  assert.equal(bodies.length, 2);
+  for (const body of bodies) {
+    assert.equal(JSON.parse(body).max_tokens, 128);
+    assert.doesNotMatch(body, /reasoning_effort|"thinking"/);
+  }
+  const m = (await api.history())[0].metrics!;
+  assert.equal(m.nodes.filter((n) => n.truncated).length, 2);
+  assert.equal(m.outputTokens, 256);
+});
+
 const contractJob = {
   task: "接口契约",
   steps: [feedbackFlow.steps[0]],

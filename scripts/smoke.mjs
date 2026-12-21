@@ -892,6 +892,15 @@ try {
   await project.getByText("全部恢复跟随").click();
   assert.equal(await frontModel.inputValue(), "inherit");
   await backModel.selectOption(outputModel);
+  const panel = project.locator(".budget-panel");
+  if (!(await panel.getByLabel("动态分配输出 Token").isVisible()))
+    await panel.locator("summary").click();
+  assert.equal(await panel.getByLabel("动态分配输出 Token").isChecked(), true);
+  await panel.getByLabel("DeepSeek 思考强度").selectOption("high");
+  await panel.getByLabel("限制工作流预估费用").check();
+  await panel.getByLabel("本次工作流上限（元）").fill("0");
+  assert.equal(await project.getByText("创建并运行").isDisabled(), true);
+  await panel.getByLabel("本次工作流上限（元）").fill("3.25");
   let projectRequest;
   await page.route(
     "**/api/runs",
@@ -903,6 +912,14 @@ try {
   );
   await project.getByText("创建并运行").click();
   await page.getByText("已拦截分配测试").waitFor();
+  assert.equal(projectRequest.execution.thinkingEffort, "high");
+  assert.equal(projectRequest.execution.retryTruncated, true);
+  assert.deepEqual(projectRequest.execution.costBudget, {
+    limit: 3.25,
+    input: 2,
+    cached: 0.04,
+    output: 8,
+  });
   assert.deepEqual(
     projectRequest.steps
       .filter((s) => s.modelId)

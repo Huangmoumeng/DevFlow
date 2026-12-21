@@ -3,7 +3,11 @@ import { runMetricsSchema } from "./metrics.ts";
 import { z } from "zod";
 import { contractSchema } from "./contract.ts";
 import { tokenLimitSchema } from "./tokens.ts";
-import { executionSettingsSchema, splitEventSchema } from "./execution.ts";
+import {
+  costBudgetSchema,
+  executionSettingsSchema,
+  splitEventSchema,
+} from "./execution.ts";
 import { toolCallSchema, toolReceiptSchema } from "./tools.ts";
 
 export const nodeIdSchema = z.string().regex(/^n[a-z0-9-]{1,50}$/);
@@ -579,6 +583,10 @@ export function validateGraph(flow: Flow) {
     throw Error("子任务正文预算应为非负整数或留空");
   if (parts !== undefined && (!Number.isSafeInteger(parts) || parts < 2))
     throw Error("拆分数量上限必须是至少为 2 的整数");
+  if (
+    !costBudgetSchema.optional().safeParse(flow.execution?.costBudget).success
+  )
+    throw Error("请检查工作流费用上限和单价");
   if (!executionSettingsSchema.optional().safeParse(flow.execution).success)
     throw Error("请检查通用要求和超时设置，时长应为范围内的正整数或留空");
   const checks = flow.steps.filter((step) => step.role === "static");

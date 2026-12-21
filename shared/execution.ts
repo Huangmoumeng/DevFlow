@@ -6,6 +6,17 @@ export const maxRunMinutes = 1440;
 export const defaultSplitLimit = 4;
 export const defaultHandoffChars = 12000;
 export const maxRepairs = 2;
+export const flashPeak = { input: 2, cached: 0.04, output: 8 };
+export const costBudgetSchema = z
+  .object({
+    limit: z.number().positive(),
+    input: z.number().positive(),
+    cached: z.number().nonnegative(),
+    output: z.number().positive(),
+  })
+  .strict()
+  .refine((b) => b.cached <= b.input, "缓存价不能超过输入价");
+export type CostBudget = z.infer<typeof costBudgetSchema>;
 export const planSchema = z
   .object({
     tasks: z
@@ -64,6 +75,10 @@ export const splitEventSchema = z.discriminatedUnion("phase", [
 
 export const executionSettingsSchema = z
   .object({
+    dynamicTokens: z.boolean().optional(),
+    retryTruncated: z.boolean().optional(),
+    thinkingEffort: z.enum(["low", "high", "max"]).optional(),
+    costBudget: costBudgetSchema.optional(),
     instructions: z.string().optional(),
     // Bound paid work by the user's explicit budget, independent of prose length.
     splitLimit: z.number().int().min(2).optional(),

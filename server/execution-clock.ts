@@ -1,6 +1,6 @@
 import { idleTimeoutMs } from "../shared/execution.ts";
 
-// Per-attempt timers. Only durable node progress refreshes the idle timer;
+// Per-attempt timers. Node progress and one bounded length retry refresh idle;
 // heartbeats, reconnects and browser activity never extend a deadline.
 export function executionClock(
   controller: AbortController,

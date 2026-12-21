@@ -22,7 +22,7 @@ export const projectModes = {
     parts: 3,
     revisions: 1,
     plan: 8192,
-    development: 16384,
+    development: 20480,
     backend: 20480,
     review: 20480,
     other: 8192,
@@ -88,6 +88,8 @@ export function buildProject(
     flow.links.filter((l) => l.branch === "fail").map((l) => l.target),
   );
   flow.execution = {
+    dynamicTokens: true,
+    retryTruncated: true,
     instructions:
       "使用需求指定的技术栈。若未指定，默认 React + TypeScript、Node.js + Express、PostgreSQL。面向实际联调，只交付本节点负责的方案和必要实现，合并重复说明，省略脚手架。以审批确认的共享接口契约为准，审批意见补充业务规则。严格复用枚举原值及大小写，不自行改变字段、单位、分页、权限和错误码。契约类型末尾 ? 对应 TypeScript 的 | null，字段仍必须返回。前端状态若用 undefined，请在边界显式转换。验收只退回有证据且阻断核心路径的问题。测试和文档只写关键用例与示例，明确标记尚未验证的部分。",
     ...(preset.parts
@@ -137,7 +139,10 @@ export function buildProject(
         " 返工计划要保留上轮仍需复用的公共函数、组件和状态，写入所属项的 scope。引用前在依赖正文核对定义与参数，缺失时补齐或列为待实现。";
       if (step.role === "api")
         step.prompt +=
-          " 按操作检查身份、资源归属和权限，重放幂等结果前也要鉴权。分页前先应用所有权限和业务筛选。";
+          " 按操作检查身份、资源归属和权限，重放幂等结果前也要鉴权。分页前先应用所有权限和业务筛选。若响应含可执行动作，指定一个子任务给出完整判定规则，写入端复核同一规则。跨资源写入校验目标的归属、角色和有效状态，未确认时禁止默认放行。";
+      if (step.role === "web")
+        step.prompt +=
+          " 查询失败时保留筛选、修改与关闭入口。分页加载失败时保留已有数据并记录失败页的游标，重试成功只追加该页。对照契约逐项核对可空字段和可执行动作。";
     }
     if (step.role === "plan") {
       step.prompt +=
@@ -153,6 +158,8 @@ export function buildProject(
           " rules 只写无法由类型或端点表达的跨接口约束，不附 SQL、事务步骤、组件、测试或风险清单。同一规则只定义一次。";
         step.prompt +=
           " 一条对应一组操作，紧凑写清方法、路径、关键请求和响应字段、状态码。统一分页、时间、权限、枚举值和并发版本约定。对跨端共享的嵌套对象，明确数组或映射、可空性、动作名称与具体字段类型。若存在时效指标，明确计算时点和边界。";
+        step.prompt +=
+          " 涉及选择关联对象时说明候选数据的来源、可见范围与必要字段。若由外部系统提供，在规则中标记依赖与待确认项，不能仅凭已有登录会话假设目录服务可用。";
       }
     }
     if (step.role === "review") {

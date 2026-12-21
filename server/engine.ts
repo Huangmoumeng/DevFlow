@@ -13,6 +13,7 @@ import { demoContract } from "../shared/contract.ts";
 export { execute } from "./runtime.ts";
 import { staticReview, staticInstruction } from "./static.ts";
 import { classifyFailure, ExecutionFailure } from "./failures.ts";
+import { initialTokens, workflowBudget, type Reserve } from "./budget.ts";
 import { ChatOpenAI } from "@langchain/openai";
 import { setTimeout as delay } from "node:timers/promises";
 import { z } from "zod";
@@ -193,7 +194,8 @@ export function modelAgent(
   repository?: Repository,
   staticId?: string,
   options: Pick<OutputOverride, "disableThinking" | "conciseFrontend"> &
-    ExecutionSettings = {},
+    ExecutionSettings &
+    DispatchOptions = {},
 ): Agent {
   const files = repository && modelFiles(repository);
   const complete = modelCompletion(env, options.disableThinking, options);
@@ -321,11 +323,15 @@ async function unsupportedSchema(response: Response) {
   );
 }
 
+type DispatchOptions = { reserve?: Reserve; onRetry?: () => void };
 export function modelCompletion(
   env: NodeJS.ProcessEnv,
   disableThinking = false,
-  settings?: ExecutionSettings,
+  settings?: ExecutionSettings & DispatchOptions,
 ) {
+  const reserve =
+    settings?.reserve ??
+    (settings?.costBudget && workflowBudget(settings.costBudget));
   const timeout = callTimeoutMs(env.OPENAI_TIMEOUT_MS, settings);
   let unsupported = false;
   if (!validCallTimeout(timeout)) throw new ExecutionFailure("invalid_timeout");
@@ -334,7 +340,7 @@ export function modelCompletion(
     input: unknown,
     step: Step,
     signal: AbortSignal,
-    metrics?: ModelMetrics,
+    metrics: ModelMetrics = { requests: 0 },
     planning = false,
     kind?: Parameters<typeof responseFormat>[0],
   ) => {
@@ -342,184 +348,255 @@ export function modelCompletion(
     const configured = configuredLimit(env.OPENAI_MAX_OUTPUT_TOKENS);
     if (!configured.success && step.maxOutputTokens === undefined)
       throw new ExecutionFailure("invalid_limit", nodeId);
-    const maxTokens = outputLimit(step, configured.data);
-    if (metrics) metrics.maxOutputTokens = maxTokens;
-    const thinkingOff =
-      disableThinking && supportsThinkingSwitch(env.OPENAI_MODEL);
-    if (metrics && thinkingOff) metrics.thinkingDisabled = true;
-    const configuredTemperature = env.OPENAI_TEMPERATURE?.trim();
-    const native =
-      kind && !settings?.promptOnly && !unsupported
-        ? responseFormat(kind)
-        : undefined;
-    let wireSchema = native;
-    let refused = false;
-    let rejected = false;
-    if (kind && metrics)
-      metrics.formatMode = native
-        ? "schema"
-        : unsupported
-          ? "unsupported"
-          : "prompt";
-    const model = new ChatOpenAI({
-      apiKey: env.OPENAI_API_KEY,
-      model: env.OPENAI_MODEL || "gpt-4.1-mini",
-      ...(thinkingOff
-        ? { modelKwargs: { thinking: { type: "disabled" } } }
-        : {}),
-      temperature: configuredTemperature
-        ? Number(configuredTemperature)
-        : undefined,
-      configuration: {
-        baseURL: env.OPENAI_BASE_URL || undefined,
-        fetch: async (input, init) => {
-          if (metrics) metrics.requests++;
-          // LangChain switches to completions.parse when given response_format.
-          // Set it on the wire so invalid JSON and finish_reason reach our validator
-          // instead of triggering an implicit SDK retry with no repair feedback.
-          const body =
-            wireSchema && typeof init?.body === "string"
-              ? JSON.stringify({
-                  ...JSON.parse(init.body),
-                  response_format: wireSchema,
-                })
-              : init?.body;
-          const response = await fetch(input, {
-            ...init,
-            body,
-            redirect: "error",
-          });
-          if (wireSchema && !response.ok)
-            rejected = await unsupportedSchema(response);
-          if ((metrics || kind) && response.ok) {
-            // LangChain normalizes missing usage to zero.
-            const json: unknown = await response
-              .clone()
-              .json()
-              .catch(() => null);
-            if (kind) {
-              const choice = z
-                .object({
-                  choices: z.array(
-                    z.object({
-                      finish_reason: z.string().nullish(),
-                      message: z
-                        .object({ refusal: z.unknown().optional() })
-                        .optional(),
-                    }),
-                  ),
-                })
-                .safeParse(json);
-              const first = choice.data?.choices[0];
-              refused =
-                first?.finish_reason === "content_filter" ||
-                !!first?.message?.refusal;
-            }
-            if (!metrics) return response;
-            const result = providerUsage.safeParse(json);
-            if (result.success) {
-              const { prompt_tokens: input, completion_tokens: output } =
-                result.data.usage;
-              metrics.usage = { input, output };
-              const cached =
-                result.data.usage.prompt_cache_hit_tokens ??
-                result.data.usage.prompt_tokens_details?.cached_tokens;
-              if (cached !== undefined && cached <= input)
-                metrics.cachedInputTokens = cached;
-              const reasoning =
-                result.data.usage.completion_tokens_details?.reasoning_tokens;
-              if (reasoning !== undefined && reasoning <= output)
-                metrics.reasoningTokens = reasoning;
-              const inputRate = Number(
-                env.OPENAI_INPUT_USD_PER_MTOK?.trim() || NaN,
-              );
-              const outputRate = Number(
-                env.OPENAI_OUTPUT_USD_PER_MTOK?.trim() || NaN,
-              );
-              const estimate = (input * inputRate + output * outputRate) / 1e6;
-              if (
-                inputRate >= 0 &&
-                outputRate >= 0 &&
-                Number.isFinite(estimate)
-              )
-                metrics.estimatedUsd = estimate;
-            }
-          }
-          return response;
-        },
-      },
-      maxRetries: 1,
-      timeout,
-      maxTokens,
-    });
-    const requestSignal = AbortSignal.any([
-      signal,
-      AbortSignal.timeout(timeout),
-    ]);
+    const cap = outputLimit(step, configured.data);
+    const initial = settings?.dynamicTokens
+      ? initialTokens(cap, step, JSON.stringify(input).length, kind === "plan")
+      : cap;
+    const start = performance.now();
     try {
-      // generate() exposes an empty choices list without dereferencing its first item.
-      const generate = () =>
-        model.generate(
-          [
-            [
-              ["system", system],
-              ["human", JSON.stringify(input)],
-            ],
-          ],
-          {
-            signal: requestSignal,
-            ...(planning
-              ? {
-                  tools: toolDefinitions,
-                  tool_choice: "required" as const,
-                  parallel_tool_calls: false,
-                }
-              : {}),
-          },
-        );
-      const { generations } = await generate().catch((error) => {
-        if (!native || !rejected || requestSignal.aborted) throw error;
-        wireSchema = undefined;
-        unsupported = true;
-        if (metrics) metrics.formatMode = "unsupported";
-        return generate();
-      });
-      const reply = generations[0]?.[0];
-      if (refused) throw new ExecutionFailure("refused", nodeId);
-      if (
-        reply?.generationInfo?.finish_reason === "length" ||
-        reply?.generationInfo?.normalized_finish_reason === "length"
-      ) {
-        if (metrics) metrics.truncated = true;
-        throw new ExecutionFailure("truncated", nodeId);
-      }
-      if (planning) {
-        const message = z
-          .object({
-            tool_calls: z
-              .array(
-                z.object({
-                  name: z.string(),
-                  args: z.record(z.string(), z.unknown()),
-                }),
-              )
-              .length(1),
-            invalid_tool_calls: z.array(z.unknown()).max(0).optional(),
-          })
-          .safeParse(reply && "message" in reply ? reply.message : undefined);
-        if (!message.success)
-          throw new ExecutionFailure("invalid_tool", nodeId);
-        const { name, args } = message.data.tool_calls[0];
-        const call = toolCallSchema.safeParse({ ...args, name });
-        if (!call.success || Object.hasOwn(args, "name"))
-          throw new ExecutionFailure("invalid_tool", nodeId);
-        return JSON.stringify(call.data);
-      }
-      if (typeof reply?.text !== "string" || !reply.text.trim())
-        throw new ExecutionFailure("empty_response", nodeId);
-      return reply.text;
+      return await attempt(system, initial);
     } catch (error) {
-      throw classifyFailure(error, requestSignal, nodeId);
+      if (
+        !settings?.retryTruncated ||
+        signal.aborted ||
+        !(error instanceof ExecutionFailure) ||
+        error.code !== "truncated"
+      )
+        throw error;
+      const priorTruncation = {
+        ...metrics,
+        nodeId,
+        durationMs: performance.now() - start,
+        outcome: "error" as const,
+      };
+      const { model, repair, splitStage, partNumber } = metrics;
+      for (const key of Object.keys(metrics))
+        Reflect.deleteProperty(metrics, key);
+      Object.assign(metrics, {
+        model,
+        repair,
+        splitStage,
+        partNumber,
+        requests: 0,
+        priorTruncation,
+        truncationRetry: true,
+      });
+      settings.onRetry?.();
+      const focus =
+        priorTruncation.reasoningTokens &&
+        priorTruncation.reasoningTokens > initial * 0.7
+          ? "只选择一条可行路径，避免反复比较替代方案，优先完成必需字段。"
+          : "省略示例、重复定义和背景说明，仅保留关键实现与结论。";
+      return attempt(
+        system +
+          "\n上次响应达到长度上限。请从头给出完整、精简、符合原格式与权限约束的结果。" +
+          focus,
+        cap,
+      );
+    }
+
+    async function attempt(system: string, maxTokens: number) {
+      signal.throwIfAborted();
+      let blocked: ExecutionFailure | undefined;
+      const effort =
+        !disableThinking && supportsThinkingSwitch(env.OPENAI_MODEL)
+          ? settings?.thinkingEffort
+          : undefined;
+      if (effort) metrics.thinkingEffort = effort;
+      metrics.maxOutputTokens = maxTokens;
+      const thinkingOff =
+        disableThinking && supportsThinkingSwitch(env.OPENAI_MODEL);
+      if (thinkingOff) metrics.thinkingDisabled = true;
+      const configuredTemperature = env.OPENAI_TEMPERATURE?.trim();
+      const native =
+        kind && !settings?.promptOnly && !unsupported
+          ? responseFormat(kind)
+          : undefined;
+      let wireSchema = native;
+      let refused = false;
+      let rejected = false;
+      if (kind)
+        metrics.formatMode = native
+          ? "schema"
+          : unsupported
+            ? "unsupported"
+            : "prompt";
+      const model = new ChatOpenAI({
+        apiKey: env.OPENAI_API_KEY,
+        model: env.OPENAI_MODEL || "gpt-4.1-mini",
+        ...(thinkingOff
+          ? { modelKwargs: { thinking: { type: "disabled" } } }
+          : {}),
+        temperature: configuredTemperature
+          ? Number(configuredTemperature)
+          : undefined,
+        configuration: {
+          baseURL: env.OPENAI_BASE_URL || undefined,
+          fetch: async (input, init) => {
+            signal.throwIfAborted();
+            if (blocked) throw blocked;
+            // LangChain switches to completions.parse when given response_format.
+            // Set it on the wire so invalid JSON and finish_reason reach our validator
+            // instead of triggering an implicit SDK retry with no repair feedback.
+            const body =
+              (wireSchema || effort) && typeof init?.body === "string"
+                ? JSON.stringify({
+                    ...JSON.parse(init.body),
+                    ...(wireSchema ? { response_format: wireSchema } : {}),
+                    ...(effort
+                      ? {
+                          thinking: { type: "enabled" },
+                          reasoning_effort: effort,
+                        }
+                      : {}),
+                  })
+                : init?.body;
+            let settle;
+            try {
+              settle = reserve?.(nodeId, metrics, body, maxTokens);
+            } catch (error) {
+              blocked = classifyFailure(error, signal, nodeId);
+              throw blocked;
+            }
+            if (!reserve) metrics.requests++;
+            const response = await fetch(input, {
+              ...init,
+              body,
+              redirect: "error",
+            });
+            if (wireSchema && !response.ok)
+              rejected = await unsupportedSchema(response);
+            if (response.ok) {
+              // LangChain normalizes missing usage to zero.
+              const json: unknown = await response
+                .clone()
+                .json()
+                .catch(() => null);
+              if (kind || settings?.retryTruncated) {
+                const choice = z
+                  .object({
+                    choices: z.array(
+                      z.object({
+                        finish_reason: z.string().nullish(),
+                        message: z
+                          .object({ refusal: z.unknown().optional() })
+                          .optional(),
+                      }),
+                    ),
+                  })
+                  .safeParse(json);
+                const first = choice.data?.choices[0];
+                refused =
+                  first?.finish_reason === "content_filter" ||
+                  !!first?.message?.refusal;
+              }
+              const result = providerUsage.safeParse(json);
+              if (result.success) {
+                const { prompt_tokens: input, completion_tokens: output } =
+                  result.data.usage;
+                metrics.usage = { input, output };
+                const cached =
+                  result.data.usage.prompt_cache_hit_tokens ??
+                  result.data.usage.prompt_tokens_details?.cached_tokens;
+                if (cached !== undefined && cached <= input)
+                  metrics.cachedInputTokens = cached;
+                settle?.();
+                const reasoning =
+                  result.data.usage.completion_tokens_details?.reasoning_tokens;
+                if (reasoning !== undefined && reasoning <= output)
+                  metrics.reasoningTokens = reasoning;
+                const inputRate = Number(
+                  env.OPENAI_INPUT_USD_PER_MTOK?.trim() || NaN,
+                );
+                const outputRate = Number(
+                  env.OPENAI_OUTPUT_USD_PER_MTOK?.trim() || NaN,
+                );
+                const estimate =
+                  (input * inputRate + output * outputRate) / 1e6;
+                if (
+                  inputRate >= 0 &&
+                  outputRate >= 0 &&
+                  Number.isFinite(estimate)
+                )
+                  metrics.estimatedUsd = estimate;
+              }
+            }
+            return response;
+          },
+        },
+        maxRetries: reserve ? 0 : 1,
+        timeout,
+        maxTokens,
+      });
+      const requestSignal = AbortSignal.any([
+        signal,
+        AbortSignal.timeout(timeout),
+      ]);
+      try {
+        // generate() exposes an empty choices list without dereferencing its first item.
+        const generate = () =>
+          model.generate(
+            [
+              [
+                ["system", system],
+                ["human", JSON.stringify(input)],
+              ],
+            ],
+            {
+              signal: requestSignal,
+              ...(planning
+                ? {
+                    tools: toolDefinitions,
+                    tool_choice: "required" as const,
+                    parallel_tool_calls: false,
+                  }
+                : {}),
+            },
+          );
+        const { generations } = await generate().catch((error) => {
+          if (!native || !rejected || requestSignal.aborted) throw error;
+          wireSchema = undefined;
+          unsupported = true;
+          metrics.formatMode = "unsupported";
+          return generate();
+        });
+        const reply = generations[0]?.[0];
+        if (refused) throw new ExecutionFailure("refused", nodeId);
+        if (
+          reply?.generationInfo?.finish_reason === "length" ||
+          reply?.generationInfo?.normalized_finish_reason === "length"
+        ) {
+          metrics.truncated = true;
+          throw new ExecutionFailure("truncated", nodeId);
+        }
+        if (planning) {
+          const message = z
+            .object({
+              tool_calls: z
+                .array(
+                  z.object({
+                    name: z.string(),
+                    args: z.record(z.string(), z.unknown()),
+                  }),
+                )
+                .length(1),
+              invalid_tool_calls: z.array(z.unknown()).max(0).optional(),
+            })
+            .safeParse(reply && "message" in reply ? reply.message : undefined);
+          if (!message.success)
+            throw new ExecutionFailure("invalid_tool", nodeId);
+          const { name, args } = message.data.tool_calls[0];
+          const call = toolCallSchema.safeParse({ ...args, name });
+          if (!call.success || Object.hasOwn(args, "name"))
+            throw new ExecutionFailure("invalid_tool", nodeId);
+          return JSON.stringify(call.data);
+        }
+        if (typeof reply?.text !== "string" || !reply.text.trim())
+          throw new ExecutionFailure("empty_response", nodeId);
+        return reply.text;
+      } catch (error) {
+        throw blocked ?? classifyFailure(error, requestSignal, nodeId);
+      }
     }
   };
 }

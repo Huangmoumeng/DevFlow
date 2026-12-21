@@ -86,7 +86,7 @@ export async function execute(
 ) {
   const parents = validateGraph(flow);
   const evidence = evidenceIndex(history);
-  // A truncated split or gate should not discard an already paid, in-flight sibling.
+  // A length or cost stop should not discard an already paid, in-flight sibling.
   // Let that call checkpoint, but never start a new part or descendant.
   let draining: ExecutionFailure | undefined;
   const beforeCall = () => {
@@ -420,6 +420,13 @@ export async function execute(
           return await runStep(step, results);
         } catch (error) {
           if (draining && error === draining) return { results: {} };
+          if (
+            error instanceof ExecutionFailure &&
+            error.code === "budget_exceeded"
+          ) {
+            draining ??= error;
+            return { results: {} };
+          }
           if (
             error instanceof ExecutionFailure &&
             error.code === "truncated" &&

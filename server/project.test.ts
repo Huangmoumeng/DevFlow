@@ -86,6 +86,9 @@ test("scope hints distinguish split development tasks from single deliveries and
   };
   assert.match(splitInstruction(part, "web"), /公共层只列/);
   assert.match(splitInstruction(part, "api"), /事务只展开/);
+  const revision = splitInstruction({ ...part, revision: "direct" }, "web");
+  assert.match(revision, /已有且仍被调用的函数实现/);
+  assert.doesNotMatch(revision, /60 行/);
   assert.doesNotMatch(splitInstruction(part, "custom"), /60 行/);
   assert.doesNotMatch(
     splitInstruction({ ...part, titles: ["common"] }, "api"),
