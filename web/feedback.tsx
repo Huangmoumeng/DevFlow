@@ -1,4 +1,6 @@
 import { ContractView } from "./contract";
+import { FileRound } from "./project-export";
+import { checkLabels } from "../shared/verification";
 import {
   defaultReviewChars,
   canSplit,
@@ -98,12 +100,17 @@ export function OutputSettings({
                       ? "artifact"
                       : e.target.value === "contract"
                         ? "contract"
-                        : undefined,
+                        : e.target.value === "files"
+                          ? "files"
+                          : undefined,
                 })
               }
             >
               <option value="text">自动 · 文本或源码审查引用</option>
               <option value="artifact">结构化 JSON · 摘要和要点</option>
+              {(step.role === "web" || step.role === "api") && (
+                <option value="files">项目源码 · 文件集合</option>
+              )}
               {step.role === "plan" && (
                 <option value="contract">共享接口契约 · JSON</option>
               )}
@@ -157,6 +164,15 @@ export function OutputSettings({
           {step.format === "contract" && (
             <p>
               仅用于需求分析起点。服务端校验接口、对象、枚举和规则。所有有效下游共享同一份契约，包括不同模型配置。可在紧随其后的人工审批中修订。
+            </p>
+          )}
+          {step.format === "files" && (
+            <p>
+              需要一个共享契约和各一个前后端文件节点。
+              {step.role === "web"
+                ? "前端入口 frontend/src/App.tsx"
+                : "后端入口 backend/src/index.ts"}
+              。返工时省略的文件会保留。
             </p>
           )}
           {step.format === "artifact" && (
@@ -276,6 +292,24 @@ export function RoundResults({
                   第 {e.round ?? 1} 轮 · {outcome}
                 </b>
                 <p>{reason.feedback}</p>
+                {e.verification && (
+                  <details className="verification-report">
+                    <summary>
+                      隔离验证 ·{" "}
+                      {e.verification.checks.some((c) => c.error)
+                        ? "失败"
+                        : "通过"}{" "}
+                      · {(e.verification.ms / 1000).toFixed(1)} 秒
+                    </summary>
+                    {e.verification.checks.map((c) => (
+                      <div key={c.stage}>
+                        {checkLabels[c.stage]} · {c.error ? "失败" : "通过"} ·{" "}
+                        {(c.ms / 1000).toFixed(2)} 秒
+                        {c.error && <pre>{c.error}</pre>}
+                      </div>
+                    ))}
+                  </details>
+                )}
                 {e.reviewCoverage && (
                   <small>
                     验收依据 · 全文 {e.reviewCoverage.full} 项 · 节选{" "}
@@ -309,6 +343,10 @@ export function RoundResults({
                 <b>{e.approval ? "审批修订版" : "共享接口契约"}</b>
                 <ContractView contract={e.contract} />
               </div>
+            ) : flow.steps.some(
+                (s) => s.id === e.id && s.format === "files",
+              ) ? (
+              <FileRound text={e.text ?? ""} />
             ) : e.artifact ? (
               <>
                 <p>{e.artifact.summary}</p>

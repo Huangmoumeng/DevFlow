@@ -1,0 +1,56 @@
+.project-export {
+  border: 1px solid #a5d6ca;
+  border-radius: 10px;
+  padding: 12px;
+  margin: 12px 0;
+}
+.project-export summary {
+  cursor: pointer;
+  font-weight: 600;
+}
+.file-tree {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: 8px;
+  margin: 10px 0;
+  overflow-wrap: anywhere;
+}
+.file-tree > div {
+  display: grid;
+  max-height: 200px;
+  overflow: auto;
+  gap: 2px;
+}
+.file-tree button {
+  font: 12px/1.5 monospace;
+  text-align: left;
+  justify-content: start;
+  white-space: normal;
+  overflow-wrap: anywhere;
+  padding: 5px 8px;
+}
+.file-tree button[aria-pressed="true"] {
+  background: #116659;
+  color: white;
+}
+.file-tree pre {
+  max-height: 45vh;
+  overflow: auto;
+  white-space: pre;
+  background: #132836;
+  color: #e2edf3;
+  padding: 12px;
+  border-radius: 8px;
+  font: 12px/1.6 monospace;
+}
+.verification-report {
+  margin: 8px 0;
+  font-size: 13px;
+  line-height: 1.7;
+  overflow-wrap: anywhere;
+}
+.verification-report pre {
+  white-space: pre-wrap;
+  max-height: 200px;
+  overflow: auto;
+}

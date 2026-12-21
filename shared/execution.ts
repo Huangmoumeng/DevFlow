@@ -75,6 +75,7 @@ export const splitEventSchema = z.discriminatedUnion("phase", [
 
 export const executionSettingsSchema = z
   .object({
+    verifyProject: z.boolean().optional(),
     dynamicTokens: z.boolean().optional(),
     retryTruncated: z.boolean().optional(),
     thinkingEffort: z.enum(["low", "high", "max"]).optional(),

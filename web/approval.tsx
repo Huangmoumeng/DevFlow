@@ -148,6 +148,11 @@ export function ApprovalPanel({
           {run.checkpoint.files.map((f) => f.path).join("、")}
         </p>
       )}
+      {run.flow.execution?.verifyProject && (
+        <p>
+          通过后将在隔离环境运行生成的项目。实际错误可能触发局部返工并消耗模型额度。
+        </p>
+      )}
       <label>
         审批意见
         <textarea

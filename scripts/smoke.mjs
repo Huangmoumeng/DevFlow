@@ -1,4 +1,5 @@
 import { chromium } from "playwright-core";
+import { unzipSync, strFromU8 } from "fflate";
 import { spawn } from "node:child_process";
 import { mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { DatabaseSync } from "node:sqlite";
@@ -29,6 +30,7 @@ try {
           HOST: "127.0.0.1",
           PORT: "0",
           OPENAI_API_KEY: "",
+          DEVFLOW_VERIFY: process.env.DEVFLOW_TEST_VERIFY === "1" ? "1" : "0",
           DEVFLOW_DATA_DIR: dir,
         },
         stdio: ["ignore", "pipe", "inherit"],
@@ -976,6 +978,33 @@ try {
     1,
   );
   assert.equal(await page.getByText(/当前画布与快照不同/).count(), 0);
+  await page.getByText("配置", { exact: true }).click();
+  await opener.click();
+  await project.getByRole("button", { name: "项目源码" }).click();
+  await baseModel.selectOption("");
+  await project.getByLabel("你想做什么？").fill("待办事项");
+  await project.getByText("创建并演示").click();
+  await page.getByText("已暂停并保存 · 可在历史中审批").waitFor();
+  await page.locator("aside").getByText("通过并继续").click();
+  const preview = page.locator("aside .project-export");
+  await preview
+    .locator("summary")
+    .click({
+      timeout: process.env.DEVFLOW_TEST_VERIFY === "1" ? 150000 : 15000,
+    });
+  await preview.getByRole("button", { name: "frontend/src/App.tsx" }).click();
+  assert.match(await preview.locator("pre").innerText(), /ContractTypes/);
+  const zipReady = page.waitForEvent("download");
+  await preview.getByText("下载项目 ZIP").click();
+  const zip = await zipReady;
+  const sources = unzipSync(await readFile(await zip.path()));
+  assert.match(strFromU8(sources["backend/src/index.ts"]), /node:sqlite/);
+  assert.match(strFromU8(sources["shared/contracts.ts"]), /Task/);
+  assert.equal(
+    JSON.parse(strFromU8(sources["manifest.json"])).execution,
+    process.env.DEVFLOW_TEST_VERIFY === "1" ? "passed" : "unverified",
+  );
+  await zip.delete();
   // A model review must ask before sending any source, including repeat runs.
   await page.route("**/api/flow", async (route) => {
     const response = await route.fetch();

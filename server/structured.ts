@@ -1,4 +1,5 @@
 import { z } from "zod";
+import { mergeFiles } from "../shared/project-files.ts";
 import {
   contractSchema,
   contractShape,
@@ -20,7 +21,7 @@ import type { AgentContext } from "./runtime.ts";
 import type { Agent } from "./engine.ts";
 import { classifyFailure, ExecutionFailure } from "./failures.ts";
 
-type Kind = "artifact" | "decision" | "plan" | "contract";
+type Kind = "artifact" | "decision" | "plan" | "contract" | "files";
 
 // Keep the wire schema small for compatible servers. Local Zod and graph
 // validation remain authoritative, including lengths, targets and uniqueness.
@@ -35,6 +36,26 @@ function object(properties: Record<string, unknown>) {
 const string = { type: "string" };
 const strings = { type: "array", items: string };
 const { $schema: _dialect, ...contractWire } = z.toJSONSchema(contractShape);
+function fileOutput(role?: Step["role"]) {
+  const path =
+    role === "web" || role === "api"
+      ? {
+          type: "string",
+          pattern:
+            role === "web"
+              ? "^frontend/src/(?:[A-Za-z0-9_-][A-Za-z0-9_.-]*/)*[A-Za-z0-9_-][A-Za-z0-9_.-]*\\.(?:tsx?|css)$"
+              : "^backend/src/(?:[A-Za-z0-9_-][A-Za-z0-9_.-]*/)*[A-Za-z0-9_-][A-Za-z0-9_.-]*\\.ts$",
+          description:
+            role === "web"
+              ? "首次包含 frontend/src/App.tsx，排除 main.tsx 和脚手架"
+              : "首次包含 backend/src/index.ts，排除依赖清单、数据库和脚手架",
+        }
+      : string;
+  return object({
+    summary: string,
+    files: { type: "array", items: object({ path, content: string }) },
+  });
+}
 const schemas = {
   contract: contractWire,
   artifact: object({ summary: string, items: strings }),
@@ -54,21 +75,23 @@ const schemas = {
     },
   }),
 };
-export function responseFormat(kind: Kind | "revision") {
+export function responseFormat(kind: Kind | "revision", role?: Step["role"]) {
   return {
     type: "json_schema" as const,
     json_schema: {
       name: "devflow_" + kind,
       strict: true,
       schema:
-        kind === "revision"
-          ? object({
-              passed: { type: "boolean" },
-              feedback: string,
-              targets: strings,
-              parts: { type: "array", items: { type: "integer" } },
-            })
-          : schemas[kind],
+        kind === "files"
+          ? fileOutput(role)
+          : kind === "revision"
+            ? object({
+                passed: { type: "boolean" },
+                feedback: string,
+                targets: strings,
+                parts: { type: "array", items: { type: "integer" } },
+              })
+            : schemas[kind],
     },
   };
 }
@@ -161,7 +184,19 @@ function decode(text: string, kind: Kind) {
   }
 }
 
-function validate(kind: Kind, raw: unknown, context: AgentContext) {
+function validate(kind: Kind, raw: unknown, context: AgentContext, step: Step) {
+  if (kind === "files") {
+    const previous = context.previous
+      ? JSON.parse(context.previous)
+      : undefined;
+    try {
+      return { kind, bundle: mergeFiles(step.role, raw, previous) } as const;
+    } catch (error) {
+      throw new Invalid(
+        error instanceof Error ? error.message : "项目文件校验失败",
+      );
+    }
+  }
   if (kind === "contract") {
     const result = contractSchema.safeParse(raw);
     if (!result.success)
@@ -233,9 +268,7 @@ export async function generateStructured({
       ? "plan"
       : step.role === "condition"
         ? "decision"
-        : step.format === "contract"
-          ? "contract"
-          : "artifact";
+        : (step.format ?? "artifact");
   const limit = Math.min(maxRepairs, settings.repairLimit ?? maxRepairs);
   const round =
     context.round > 1 || kind === "decision" ? context.round : undefined;
@@ -274,7 +307,7 @@ export async function generateStructured({
       m.jsonCompliant = false;
       try {
         const { raw, extracted } = decode(text, kind);
-        const value = validate(kind, raw, context);
+        const value = validate(kind, raw, context, step);
         m.jsonCompliant = true;
         if (extracted) m.extracted = true;
         outcome = "done";

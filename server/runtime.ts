@@ -20,8 +20,17 @@ import { generateStructured } from "./structured.ts";
 import { evidenceIndex, type Evidence } from "./evidence.ts";
 import { inspectSnippets } from "./snippets.ts";
 import type { Contract } from "../shared/contract.ts";
+import { projectContents } from "../shared/project-files.ts";
+import {
+  checkRole,
+  checkSummary,
+  type Verification,
+} from "../shared/verification.ts";
+import type { Verifier } from "./verification.ts";
 
 export type AgentContext = {
+  verification?: Verification;
+  projectFiles?: boolean;
   auditOutlines?: string[];
   contract?: Contract;
   partCount?: number;
@@ -83,6 +92,7 @@ export async function execute(
   onMetric?: (metric: NodeMetric) => void,
   history: readonly RunEvent[] = [],
   modelWork: (step: Step) => boolean = () => false,
+  verify?: Verifier,
 ) {
   const parents = validateGraph(flow);
   const evidence = evidenceIndex(history);
@@ -134,6 +144,9 @@ export async function execute(
       return event;
     }
     const context: AgentContext = {
+      ...(flow.steps.some((s) => s.format === "files")
+        ? { projectFiles: true }
+        : {}),
       round,
       shared: flow.context || undefined,
       feedback,
@@ -251,6 +264,53 @@ export async function execute(
       ...(round > 1 || step.role === "condition" ? { round } : {}),
     };
     emit({ type: "start", ...identity });
+    if (
+      flow.execution?.verifyProject &&
+      step.role === "condition" &&
+      ids.length === 2 &&
+      ids.every((id) => steps.get(id)?.format === "files")
+    ) {
+      if (
+        !verify ||
+        !context.contract ||
+        results[parents.get(ids[0])![0]]?.approval?.choice !== "approve"
+      )
+        throw new ExecutionFailure("verification_unavailable", step.id);
+      try {
+        const files = projectContents(
+          flow,
+          Object.values(results),
+          context.contract,
+        );
+        const verification = await verify(files, signal);
+        signal.throwIfAborted();
+        emit({ type: "verified", ...identity, verification });
+        const failed = verification.checks.filter((c) => c.error);
+        if (failed.length) {
+          const targets = ids.filter((id) =>
+            failed.some((c) => checkRole(c.stage) === steps.get(id)?.role),
+          );
+          const decision = {
+            passed: false,
+            feedback: checkSummary(verification),
+            targets,
+          };
+          const event: RunEvent = {
+            type: "done",
+            ...identity,
+            verification,
+            decision,
+            text: JSON.stringify(decision),
+            branch: round > (step.maxRevisions ?? 0) ? "fail" : undefined,
+          };
+          emit(event);
+          return event;
+        }
+        context.verification = verification;
+      } catch (e) {
+        throw classifyFailure(e, signal, step.id);
+      }
+    }
     const limit = flow.execution?.splitLimit;
     if (limit && splitRole(step) && modelWork(step))
       return executeSplit({
@@ -303,9 +363,18 @@ export async function execute(
         event = {
           ...done,
           decision,
+          ...(context.verification
+            ? { verification: context.verification }
+            : {}),
           ...(review ? { reviewCoverage: review.coverage } : {}),
           branch,
           text: JSON.stringify(decision),
+          extracted: output.extracted,
+        };
+      } else if (output.kind === "files") {
+        event = {
+          ...done,
+          text: JSON.stringify(output.bundle),
           extracted: output.extracted,
         };
       } else if (output.kind === "contract") {
@@ -394,11 +463,16 @@ export async function execute(
       const { feedback, targets } = decision.decision;
       const active = inputsFor(flow, step, results).ids;
       for (const id of targets?.length ? targets : active) {
+        const localErrors = decision.verification?.checks.filter(
+          (c) => c.error && checkRole(c.stage) === steps.get(id)?.role,
+        );
         changes[id] = await invoke(
           steps.get(id)!,
           { ...results, ...changes },
           i + 1,
-          feedback,
+          localErrors?.length && decision.verification
+            ? checkSummary({ ...decision.verification, checks: localErrors })
+            : feedback,
           decision.decision.parts,
         );
       }

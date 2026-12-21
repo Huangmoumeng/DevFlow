@@ -29,6 +29,7 @@ export function ProjectStart({
 }) {
   const dialog = useRef<HTMLDialogElement>(null);
   const [mode, choose] = useState<ProjectMode>("standard");
+  const [verify, setVerify] = useState(true);
   const [task, describe] = useState("");
   const [profile, pick] = useState("");
   const [settings, setSettings] = useState<ExecutionSettings>({});
@@ -102,7 +103,16 @@ export function ProjectStart({
     try {
       dialog.current?.close();
       apply(
-        { ...project, execution: { ...project.execution, ...settings } },
+        {
+          ...project,
+          execution: {
+            ...project.execution,
+            ...settings,
+            ...(mode === "files" && catalog.verificationAvailable && verify
+              ? { verifyProject: true }
+              : {}),
+          },
+        },
         start,
       );
     } catch {
@@ -223,8 +233,24 @@ export function ProjectStart({
         <p>
           将替换当前画布，不自动覆盖已保存的草稿。 共享契约传给所有下游模型。
           {mode !== "quick" && "审批时可修订，确认后继续开发。"}
-          交付包括方案和代码片段。
+          {mode === "files"
+            ? "导出 React + Express + SQLite 项目源码。演示模式生成固定待办示例。"
+            : "交付包括方案和代码片段。"}
         </p>
+        {mode === "files" &&
+          (catalog.verificationAvailable ? (
+            <label>
+              <input
+                type="checkbox"
+                checked={verify}
+                onChange={(e) => setVerify(e.target.checked)}
+              />{" "}
+              自动隔离验证 ·
+              审批后执行生成代码，检查类型、构建、启动和首页。失败时只退回对应节点，返工会消耗模型额度。
+            </label>
+          ) : (
+            <p>当前服务未启用隔离验证，仅预览与导出源码。</p>
+          ))}
         {error && <p role="alert">{error}</p>}
         <div className="project-actions">
           <button

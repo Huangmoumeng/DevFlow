@@ -7,7 +7,7 @@
     "rewriteRelativeImportExtensions": true,
     "module": "NodeNext",
     "moduleResolution": "NodeNext",
-    "types": ["node"]
+    "types": ["node"], "allowJs": true
   },
-  "include": ["server/index.ts","server/sandbox-worker.ts"]
+  "include": ["server/index.ts","server/sandbox-worker.ts","server/verify-guest.mjs"]
 }

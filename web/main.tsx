@@ -18,6 +18,7 @@ import { NodeLimit, ResumeButton } from "./output-limit";
 import { BudgetSettings } from "./budget-settings";
 import { ExecutionPanel } from "./execution-settings";
 import { ProjectStart } from "./project";
+import { ProjectExport } from "./project-export";
 import type { Catalog } from "../shared/models";
 import { useEffect, useState } from "react";
 import { createRoot } from "react-dom/client";
@@ -799,6 +800,12 @@ function Studio() {
               {e?.type === "repair" &&
                 running &&
                 " · 正在修复格式（第 " + e.repair + " 次）"}
+              {running &&
+                f.execution?.verifyProject &&
+                step.role === "condition" &&
+                e?.type === "start" &&
+                " · 正在隔离验证"}
+              {running && e?.type === "verified" && " · 隔离检查结束，正在验收"}
             </small>
             {modelRole(step) && (
               <small className="result-model">
@@ -1430,6 +1437,13 @@ function Studio() {
                   <p className="verdict fail">审批已拒绝，后续任务未执行。</p>
                 )}
                 {lastMetrics && <Usage metrics={lastMetrics} flow={snapshot} />}
+                {savedRunId && !busy && (
+                  <ProjectExport
+                    flow={snapshot}
+                    events={events}
+                    runId={savedRunId}
+                  />
+                )}
                 {results(snapshot, events, busy, savedRunId, mode, lastMetrics)}
                 {!busy && events.at(-1)?.type === "error" && (
                   <p>
@@ -1583,6 +1597,7 @@ function Studio() {
                   <p>第 {r.checkpoint.attempt} 次执行 · 指标包含历次尝试</p>
                 )}
                 {r.metrics && <Usage metrics={r.metrics} flow={r.flow} />}
+                <ProjectExport flow={r.flow} events={r.events} runId={r.id} />
                 {results(
                   r.flow,
                   currentEvents(r.events),

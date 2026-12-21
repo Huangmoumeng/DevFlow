@@ -97,10 +97,12 @@ export function modelsRouter(
   env: NodeJS.ProcessEnv,
   draft: () => Flow,
   busy: () => boolean,
+  verificationAvailable = false,
 ) {
   const router = Router();
   const callMs = callTimeoutMs(env.OPENAI_TIMEOUT_MS);
   const catalog = () => ({
+    verificationAvailable: verificationAvailable || undefined,
     models: models.all(),
     defaultCallMs: validCallTimeout(callMs) ? callMs : undefined,
     defaultMaxOutputTokens: env.OPENAI_API_KEY?.trim()

@@ -14,13 +14,16 @@ export function initialTokens(
   // contract or acceptance pass before reasoning has left room for JSON.
   const base = plan
     ? 6144
-    : step.format === "contract" || ["condition", "review"].includes(step.role)
-      ? 20480
-      : ["api", "web", "docs"].includes(step.role)
-        ? 14336
-        : step.role === "test"
-          ? 11264
-          : 7168;
+    : step.format === "files"
+      ? 32768
+      : step.format === "contract" ||
+          ["condition", "review"].includes(step.role)
+        ? 20480
+        : ["api", "web", "docs"].includes(step.role)
+          ? 14336
+          : step.role === "test"
+            ? 11264
+            : 7168;
   // Allow longer contexts more reasoning space. Small user limits take precedence.
   return Math.min(cap, base + Math.ceil(chars / 4096) * (plan ? 512 : 1024));
 }

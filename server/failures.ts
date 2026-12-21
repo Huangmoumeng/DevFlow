@@ -1,4 +1,8 @@
 const messages = {
+  verification_unavailable:
+    "隔离验证环境不可用，请检查 Ubuntu、Bubblewrap 和验证依赖后从历史续跑",
+  verification_timeout: "隔离验证超时，已停止验证，可从历史续跑",
+  verification_size: "验证文件超过 8 MiB 隔离传输上限",
   budget_exceeded:
     "工作流剩余费用预算不足以预留本次调用，已在发送前拦截。可调整预算或缩减任务后新建运行",
   invalid_plan:

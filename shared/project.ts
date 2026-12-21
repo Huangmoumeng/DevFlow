@@ -1,8 +1,26 @@
-import { graphLayers, modelRole, validateGraph, type Flow } from "./flow.ts";
+import {
+  graphLayers,
+  modelRole,
+  validateGraph,
+  type Flow,
+  type Step,
+} from "./flow.ts";
 import { replaceStep } from "./replace.ts";
 import { templates, feedbackFlow } from "./templates.ts";
 
 export const projectModes = {
+  files: {
+    label: "项目源码",
+    contract: 20480,
+    description: "7 个节点 · 生成前后端文件，预览并导出 ZIP",
+    parts: 0,
+    revisions: 1,
+    plan: 8192,
+    development: 40960,
+    backend: 40960,
+    review: 32768,
+    other: 16384,
+  },
   quick: {
     label: "快速方案",
     contract: 8192,
@@ -82,7 +100,7 @@ export function buildProject(
   modelId?: string,
 ): Flow {
   const preset = projectModes[mode];
-  const flow = structuredClone(mode === "quick" ? feedbackFlow : expanded());
+  const flow = structuredClone(preset.parts ? expanded() : feedbackFlow);
   flow.task = task.trim();
   const unresolved = new Set(
     flow.links.filter((l) => l.branch === "fail").map((l) => l.target),
@@ -174,6 +192,44 @@ export function buildProject(
       step.prompt +=
         " 即便某端未通过，仍须合并两端的复现步骤，附上未执行的跨端联调用例和发布风险。";
     }
+  }
+  if (mode === "files") {
+    flow.execution.callSeconds = 480;
+    flow.execution.instructions =
+      "团队共同交付小型全栈应用，每个节点只负责自身任务。前端独立提供 React 19 页面，后端独立提供 Express 5 和 Node.js 24 内置 SQLite 的 JSON API。使用 TypeScript，接口路径统一以 /api 开头，以审批后的共享契约为准。";
+    const approval: Step = {
+      id: "n7",
+      role: "approval",
+      label: "确认接口契约",
+      prompt:
+        "核对资源、字段、筛选和写入后操作。修改接口请直接编辑契约 JSON，审批意见仅补充说明。",
+      position: { x: 180, y: 170 },
+    };
+    for (const step of flow.steps) {
+      if (step.format === "contract")
+        step.prompt +=
+          " 逐条推演用户在写入数据后如何再次找到并操作该记录。区分可切换的筛选和永久不可见的权限限制，未明确的筛选默认可清除。";
+      if (step.id !== "n1") step.position.y += 170;
+      if (step.role === "web" || step.role === "api") {
+        step.format = "files";
+        step.prompt =
+          step.role === "web"
+            ? "优先用一个 App.tsx 和一个 CSS 文件实现完整交互、加载、空态、错误和数据刷新。使用 React 19 与严格 TypeScript，不使用全局 JSX 命名空间。避免旧请求覆盖新选择。切换记录时，详情 ID 与当前选择不一致就隐藏旧表单并阻止提交；操作后保留访问该记录的入口。"
+            : "优先用一个 index.ts 实现完整接口、输入校验、参数化 SQL 和启动时建表。严格 TypeScript，Express 5 参数需收窄类型。node:sqlite 查询结果先检查存在性再映射到契约类型，使用可写的工作目录保存数据库。";
+        step.prompt +=
+          " 直接采用满足需求的最简单实现，勿反复比较备选方案。为完整文件正文预留足够输出额度。";
+      }
+      if (step.role === "condition")
+        step.prompt =
+          "核对完整源码中的导入、调用路径、请求响应和需求。只退回有具体缺陷的节点，指出文件和修复要求。";
+      if (step.role === "docs")
+        step.prompt =
+          "列出已生成的功能和仍须验证的最小操作步骤，避免重抄源码。";
+    }
+    flow.steps.push(approval);
+    for (const link of flow.links)
+      if (link.source === "n1") link.source = approval.id;
+    flow.links.push({ source: "n1", target: approval.id });
   }
   validateGraph(flow);
   const byId = new Map(flow.steps.map((s) => [s.id, s]));

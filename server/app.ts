@@ -45,10 +45,15 @@ import { demoAgent, execute, modelAgent } from "./engine.ts";
 import { supportsThinkingSwitch } from "../shared/tokens.ts";
 import { callTimeoutMs } from "../shared/execution.ts";
 import { executionClock } from "./execution-clock.ts";
+import { verifyProject } from "./verification.ts";
+import { existsSync as hasFile } from "node:fs";
 import { workflowBudget } from "./budget.ts";
 
 export function createApp(env: NodeJS.ProcessEnv = process.env) {
   const folder = resolve(root, env.DEVFLOW_DATA_DIR || ".data");
+  const verificationAvailable =
+    env.DEVFLOW_VERIFY === "1" ||
+    (!env.DEVFLOW_VERIFY && hasFile(resolve(folder, "verify-v1.enabled")));
   const store = openStore(folder);
   const mode = env.OPENAI_API_KEY?.trim() ? "model" : "demo";
   function missingProfile(flow: Flow, completed: RunEvent[] = []) {
@@ -165,7 +170,13 @@ export function createApp(env: NodeJS.ProcessEnv = process.env) {
   let suggesting = false;
   app.use(
     "/api/models",
-    modelsRouter(store.models, env, store.draft, () => !!active || suggesting),
+    modelsRouter(
+      store.models,
+      env,
+      store.draft,
+      () => !!active || suggesting,
+      verificationAvailable,
+    ),
   );
   app.post("/api/runs/:id/patch", async (req, res) => {
     const id = cursorSchema.safeParse(req.params.id);
@@ -234,6 +245,10 @@ export function createApp(env: NodeJS.ProcessEnv = process.env) {
     } catch (e) {
       return res.status(400).json({ error: (e as Error).message });
     }
+    if (parsed.data.execution?.verifyProject && !verificationAvailable)
+      return res
+        .status(409)
+        .json({ error: "服务端尚未启用隔离验证，请先安装验证环境。" });
     const review = reviewSchema.optional().safeParse(req.body.review);
     if (!review.success)
       return res
@@ -508,6 +523,7 @@ export function createApp(env: NodeJS.ProcessEnv = process.env) {
       run.events.push(event);
       if (
         event.type === "start" ||
+        event.type === "verified" ||
         event.type === "repair" ||
         persistedProgress(event)
       ) {
@@ -515,7 +531,11 @@ export function createApp(env: NodeJS.ProcessEnv = process.env) {
         try {
           // Commit each sibling independently before a done frame or downstream work.
           store.checkpoint(run);
-          if (persistedProgress(event) || event.type === "repair")
+          if (
+            persistedProgress(event) ||
+            event.type === "repair" ||
+            event.type === "verified"
+          )
             clock.progress();
         } catch {
           run.events.pop();
@@ -597,6 +617,7 @@ export function createApp(env: NodeJS.ProcessEnv = process.env) {
         },
         run.events.slice(0, offset),
         (step) => !repository && usesModel(step, mode),
+        verificationAvailable ? verifyProject : undefined,
       );
     } catch (error) {
       const failure = clock.cause

@@ -63,6 +63,7 @@ export const updateModelSchema = modelSettingsSchema
 export const catalogSchema = z
   .object({
     models: z.array(profileSchema),
+    verificationAvailable: z.boolean().optional(),
     defaultModel: z.string().optional(),
     defaultMaxOutputTokens: tokenLimitSchema.optional(),
     defaultCallMs: z.number().int().positive().optional(),

@@ -1,6 +1,7 @@
 import { citationSchema, manifestSchema, reviewSchema } from "./repository.ts";
 import { runMetricsSchema } from "./metrics.ts";
 import { z } from "zod";
+import { verificationSchema } from "./verification.ts";
 import { contractSchema } from "./contract.ts";
 import { tokenLimitSchema } from "./tokens.ts";
 import {
@@ -108,7 +109,7 @@ export const flowSchema = z.object({
         maxRevisions: z.number().int().min(0).max(3).optional(),
         reviewChars: z.number().int().nonnegative().optional(),
         split: z.boolean().optional(),
-        format: z.enum(["artifact", "contract"]).optional(),
+        format: z.enum(["artifact", "contract", "files"]).optional(),
         includeAncestors: z.boolean().optional(),
         modelId: z.uuid().optional(),
         maxOutputTokens: tokenLimitSchema.optional(),
@@ -182,6 +183,7 @@ export const runEventSchema = z
   .object({
     type: z.enum([
       "start",
+      "verified",
       "repair",
       "split",
       "done",
@@ -205,6 +207,7 @@ export const runEventSchema = z
       .optional(),
     round: z.number().int().min(1).max(4).optional(),
     decision: decisionSchema.optional(),
+    verification: verificationSchema.optional(),
     reviewCoverage: reviewCoverageSchema.optional(),
     artifact: artifactSchema.optional(),
     contract: contractSchema.optional(),
@@ -219,6 +222,10 @@ export const runEventSchema = z
   })
   .refine((event) => {
     if (event.split && event.type !== "split") return false;
+    if (event.type === "verified")
+      return !!event.id && !!event.verification && !event.decision;
+    if (event.verification && (event.type !== "done" || !event.decision))
+      return false;
     if (
       event.contract &&
       (event.type !== "done" ||
@@ -609,6 +616,45 @@ export function validateGraph(flow: Flow) {
   }
   if (flow.steps.filter((s) => s.format === "contract").length > 1)
     throw Error("每个工作流只能有一份共享接口契约");
+  const writers = flow.steps.filter((s) => s.format === "files");
+  if (flow.execution?.verifyProject) {
+    const gates = flow.steps.filter(
+      (s) =>
+        s.role === "condition" &&
+        writers.every((w) => parents.get(s.id)?.includes(w.id)),
+    );
+    const approval = flow.steps.find(
+      (s) =>
+        s.role === "approval" &&
+        writers.every((w) => parents.get(w.id)?.includes(s.id)),
+    );
+    if (
+      writers.length !== 2 ||
+      !approval ||
+      gates.length !== 1 ||
+      parents.get(gates[0].id)?.length !== 2 ||
+      writers.some((w) => parents.get(w.id)?.length !== 1)
+    )
+      throw Error(
+        "隔离验证需要前后端文件节点共用人工审批，并直接连接同一个联调验收节点",
+      );
+  }
+  if (writers.length) {
+    const root = flow.steps.find((s) => s.format === "contract");
+    if (
+      !root ||
+      writers.length !== 2 ||
+      !["web", "api"].every((role) => writers.some((w) => w.role === role))
+    )
+      throw Error("项目文件模式需要一个共享契约、一个前端和一个后端文件节点");
+    for (const writer of writers) {
+      const upstream = new Set(parents.get(writer.id));
+      for (const id of upstream)
+        for (const parent of parents.get(id) ?? []) upstream.add(parent);
+      if (!upstream.has(root.id))
+        throw Error("项目文件节点必须连接到共享契约下游");
+    }
+  }
   for (const step of flow.steps) {
     if (
       step.format === "contract" &&
@@ -730,6 +776,7 @@ export function nodeStatus(
     events.at(-1)?.type === "error" || (!running && events.length > 0);
   if (
     last?.type === "start" ||
+    last?.type === "verified" ||
     last?.type === "split" ||
     last?.type === "repair"
   )
