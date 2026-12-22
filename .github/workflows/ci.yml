@@ -61,3 +61,5 @@ jobs:
         run: npm run verify:setup
       - name: Exercise real type failure, repair and browser smoke
         run: node --import tsx --test server/verification.test.ts
+      - name: Verify five stub applications and reject five faulty implementations
+        run: node --import tsx --test server/benchmark-acceptance.test.ts

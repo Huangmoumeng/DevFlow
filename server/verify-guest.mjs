@@ -4,7 +4,8 @@ import { spawn } from "node:child_process";
 import { dirname, resolve } from "node:path";
 import { setTimeout as sleep } from "node:timers/promises";
 import { chromium } from "/runtime/node_modules/playwright-core/index.mjs";
-const { files, probe } = JSON.parse(readFileSync(0, "utf8"));
+const { files, probe, benchmarkCase } = JSON.parse(readFileSync(0, "utf8"));
+let business;
 for (const [name, content] of Object.entries(files)) {
   const path = resolve("/tmp/project", name);
   if (!path.startsWith("/tmp/project/")) throw Error("invalid file");
@@ -74,7 +75,7 @@ async function ready(sub, args, url, allowMissing = false) {
       continue;
     }
     await res.body?.cancel();
-    if (res.ok || (allowMissing && res.status < 500)) return;
+    if (res.ok || (allowMissing && res.status < 500)) return child;
     throw Error(url + " HTTP " + res.status);
   }
   throw Error("无法连接 " + url + "。" + detail());
@@ -112,17 +113,16 @@ async function run() {
   )
     return;
   const home = "http://127.0.0.1:4173/";
-  if (
-    !(await check("api", () =>
-      ready(
-        "backend",
-        ["--import", "tsx", "src/index.ts"],
-        "http://127.0.0.1:3001" + (probe || "/api"),
-        !probe,
-      ),
-    ))
-  )
-    return;
+  let backend;
+  async function boot() {
+    backend = await ready(
+      "backend",
+      ["--import", "tsx", "src/index.ts"],
+      "http://127.0.0.1:3001" + (probe || "/api"),
+      !probe,
+    );
+  }
+  if (!(await check("api", boot))) return;
   if (
     !(await check("page", () =>
       ready(
@@ -148,7 +148,7 @@ async function run() {
     args: ["--disable-gpu", "--disable-dev-shm-usage"],
     timeout: 15000,
   });
-  await check("smoke", async () => {
+  const passed = await check("smoke", async () => {
     const page = await browser.newPage();
     const errors = [];
     page.on("pageerror", (e) => errors.push(e.message));
@@ -169,10 +169,22 @@ async function run() {
     )
       throw Error("页面根节点为空");
   });
+  if (passed && benchmarkCase) {
+    await browser.close();
+    browser = undefined;
+    business = await runAcceptance(benchmarkCase, async () => {
+      if (backend.exitCode !== null || backend.signalCode)
+        throw Error("offline");
+      const stopped = new Promise((done) => backend.once("close", done));
+      backend.kill("SIGKILL");
+      await stopped;
+      await boot();
+    });
+  }
 }
 try {
   await run();
-  process.stdout.write(JSON.stringify(checks));
+  process.stdout.write(JSON.stringify({ checks, business }));
 } finally {
   for (const child of kids) child.kill("SIGKILL");
   await browser?.close();

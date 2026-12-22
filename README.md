@@ -490,14 +490,15 @@ npm start
 
 ### 全栈项目 Benchmark
 
-运行 `npm run bench -- --list` 查看 5 个标准需求，`npm run bench` 默认使用本地 stub 跑开发集，B05 多租户工单作为留出集。固定契约、每次独立运行、实验级费用预算与 SQLite 节点恢复已接入。stub 不产生真实模型费用，也不衡量业务正确率。
+运行 `npm run bench -- --list` 查看 5 个标准需求。`npm run bench` 默认用本地 stub 验证编排与计费，跳过留出集 B05 和代码执行。加 `--verify` 后，每次在真实 Bubblewrap 沙箱里检查启动与首页，再用 HTTP 请求验证 7 组业务规则，包含重启后的持久化。报告分别统计业务通过率、可运行率、费用与 P95。stub 只衡量固定样例的回归结果，真实模型费用为零。
 
 ```sh
-npm run bench -- --case all --repeat 3
+npm run verify:setup
+npm run bench -- --mode stub --verify --case all --repeat 3
 npm run bench -- --resume <experimentId>
 ```
 
-[用例、配置、费用预留和中断恢复说明](docs/benchmark.md)
+[评分规则、费用预留和中断恢复](docs/benchmark.md) · [五组 stub 沙箱实测](docs/benchmark-stub.md)
 
 ### 数据迁移与恢复
 
@@ -553,7 +554,7 @@ npm run eval -- --from "$evalDir/live-static.json" --adjudications static-decisi
 
 ### 工程测试
 
-推送到 `main` 或提交拉取请求时，[DevFlow CI](.github/workflows/ci.yml) 在 Ubuntu 和 Node.js 24 上并行运行三项任务。`verification` 运行自动化测试、离线评测、构建及构建产物测试。`smoke` 使用 Chrome 验证浏览器流程。`sandbox` 在 Bubblewrap 中验证固定项目，注入前端类型错误并检查局部返工及 Chromium 冒烟。三项任务均无需真实模型密钥。
+推送到 `main` 或提交拉取请求时，[DevFlow CI](.github/workflows/ci.yml) 在 Ubuntu 和 Node.js 24 上并行运行三项任务。`verification` 运行自动化测试、离线评测、构建及构建产物测试。`smoke` 使用 Chrome 验证浏览器流程。`sandbox` 在 Bubblewrap 中检查局部返工及 Chromium 冒烟，再验证五个正常项目和五个业务故障样例。三项任务均无需真实模型密钥。
 
 - `npm run test:dist` 在构建后用临时目录和随机端口验证跨目录启动、静态资源、API、数据库、运行历史和编译后的沙箱线程。另一个测试强制终止运行中的服务，重启后通过续跑接口验证已提交的节点不会再发起调用。
 - 开发测试先使用完整的 `npm ci` 安装依赖。`npm test` 包含 [API 集成测试](server/api.test.ts)，用本地假模型验证函数调用、错误分类、日志脱敏、节点中止和恢复，无需真实密钥。[工具测试](server/tools.test.ts) 验证审批绑定、隔离、取消和资源上限。[模板替换测试](server/replace.test.ts) 验证前端验收通过和修改次数耗尽两种情况下的分支汇合。[布局测试](server/layout.test.ts) 验证不同替换顺序、节点间距和重复排版。[运行时测试](server/runtime.test.ts) 覆盖 40 个节点、77 条边的长流程和一次退回 15 个上游的宽分支。

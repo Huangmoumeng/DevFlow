@@ -12,6 +12,7 @@ import { root } from "../server/config.ts";
 import { summarizeMetrics, type NodeMetric } from "../shared/metrics.ts";
 import type { RunEvent } from "../shared/flow.ts";
 import { BenchError, type Case, baseline, provenance } from "./suite.ts";
+import { summarize, markdown, type Business } from "./scoring.ts";
 
 export type Mode = "stub" | "live";
 export type Config = {
@@ -56,6 +57,7 @@ export type Job = {
   metrics: NodeMetric[];
   charges: Charge[];
   error?: string;
+  business?: Business;
   artifact?: {
     sha256: string;
     digests: Record<string, string>;
@@ -200,13 +202,18 @@ export function openExperiment(parent: string, id: string, create = false) {
         charges.push(...j.charges);
         return result(j);
       });
+      const stats = summarize(
+        records,
+        !!c.cases[0].flow.execution?.verifyProject,
+      );
       const totals = {
+        ...stats,
         experimentId: id,
         mode: c.mode,
         simulated: c.mode === "stub",
+        actualCny: c.mode === "stub" ? 0 : null,
         limitCny: c.budgets.at(-1)!.limit,
         ...account(charges),
-        planned: records.length,
         completed: records.filter((r) => r.status === "completed").length,
         failed: records.filter((r) => r.status === "failed").length,
         paused: records.filter((r) => r.status === "paused").length,
@@ -227,6 +234,7 @@ export function openExperiment(parent: string, id: string, create = false) {
         records.map((r) => JSON.stringify(r)).join("\n") + "\n",
       );
       write("summary.json", JSON.stringify(totals, null, 2) + "\n");
+      write("report.md", markdown(stats, c));
       return totals;
     },
     close() {

@@ -98,6 +98,9 @@ export function provenance() {
   }
   const files = [
     "scripts/bench.mjs",
+    ...readdirSync(join(root, "benchmark/fixtures"))
+      .filter((n) => n.endsWith(".ts"))
+      .map((n) => "benchmark/fixtures/" + n),
     ...["server", "shared", "benchmark"].flatMap((dir) =>
       readdirSync(join(root, dir))
         .filter((n) => /\.(ts|mjs)$/.test(n) && !n.endsWith(".test.ts"))

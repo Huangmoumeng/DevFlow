@@ -1,4 +1,7 @@
 import { randomUUID } from "node:crypto";
+import { readFileSync } from "node:fs";
+import { root } from "../server/config.ts";
+import { grade } from "./scoring.ts";
 import { setImmediate as yieldLoop } from "node:timers/promises";
 import { join, resolve } from "node:path";
 import { homedir } from "node:os";
@@ -58,7 +61,7 @@ function profile(mode: Mode, dir: string, name?: string) {
   if (mode === "stub") {
     if (name && name !== "stub")
       throw new BenchError("stub 模式仅支持内置 stub");
-    return { model: "stub-v1", profileHash: undefined, env: undefined };
+    return { model: "stub-v2", profileHash: undefined, env: undefined };
   }
   if (!name) throw new BenchError("live 必须显式指定 --model 和 --budget");
   const db = new DatabaseSync(join(dir, "devflow.sqlite"), { readOnly: true });
@@ -80,6 +83,16 @@ function profile(mode: Mode, dir: string, name?: string) {
   }
 }
 
+export function fixtureFiles(id: string) {
+  if (!/^B0[1-5]$/.test(id)) throw new BenchError("未知验收需求");
+  return ["support", id].map((name) => ({
+    path: "backend/src/" + (name === id ? "index" : name) + ".ts",
+    content: readFileSync(
+      join(root, "benchmark", "fixtures", name + ".ts"),
+      "utf8",
+    ).replaceAll("\r\n", "\n"),
+  }));
+}
 function stub(item: Case, reserve: Reserve): Agent {
   return async (step, task, upstream, signal, metric, context) => {
     await yieldLoop();
@@ -94,32 +107,41 @@ function stub(item: Case, reserve: Reserve): Agent {
           })
         : step.format === "files"
           ? JSON.stringify({
-              summary: "模拟文件，不实现业务逻辑",
-              files: [
+              summary: "固定回归样例，仅供沙箱测试",
+              files:
                 step.role === "web"
-                  ? {
-                      path: "frontend/src/App.tsx",
-                      content:
-                        "export default function App(){return <main>{" +
-                        label +
-                        "}</main>}\n",
-                    }
-                  : {
-                      path: "backend/src/index.ts",
-                      content: "export const fixture = " + label + ";\n",
-                    },
-              ],
+                  ? [
+                      {
+                        path: "frontend/src/App.tsx",
+                        content:
+                          "export default function App(){return <main>{" +
+                          label +
+                          "}</main>}\n",
+                      },
+                    ]
+                  : fixtureFiles(item.id),
             })
-          : "stub 仅验证编排流程，未验证业务功能";
+          : "stub 为固定回归样例，业务评分以独立验收结果为准";
     const body = JSON.stringify({
       task,
       prompt: step.prompt,
       upstream,
-      context,
+      // Real timings vary by machine and must not affect simulated charges.
+      context: context?.verification
+        ? {
+            ...context,
+            verification: {
+              checks: context.verification.checks.map(({ stage, error }) => ({
+                stage,
+                error,
+              })),
+            },
+          }
+        : context,
     });
     const tokens = (s: string) => Math.ceil(Buffer.byteLength(s) / 4);
     const m = metric!;
-    m.model = "stub-v1";
+    m.model = "stub-v2";
     m.maxOutputTokens = step.maxOutputTokens!;
     const settle = reserve(step.id, m, body, m.maxOutputTokens);
     m.usage = { input: tokens(body), output: tokens(output) };
@@ -228,7 +250,25 @@ async function trial(
       },
       [...job.events],
       (s) => s.format !== "contract",
-      flow.execution?.verifyProject ? verifyProject : undefined,
+      flow.execution?.verifyProject
+        ? async (files, signal) => {
+            const { business, ...verification } = await verifyProject(
+              files,
+              signal,
+              item.id,
+            );
+            // Keep the independent assessment out of review prompts and repair feedback.
+            if (verification.checks.some((c) => c.error)) delete job.business;
+            else {
+              try {
+                job.business = grade(item.id, business);
+              } catch {
+                throw new ExecutionFailure("verification_unavailable");
+              }
+            }
+            return verification;
+          }
+        : undefined,
     );
   try {
     // The contract is a versioned input, not an additional model prediction.
@@ -301,8 +341,6 @@ export async function benchmark(o: Options) {
     throw new BenchError("模式必须是 stub 或 live");
   if (o.mode === "live" && (!o.model || (!o.resume && !o.budget)))
     throw new BenchError("真实实验必须指定模型配置名和费用上限");
-  if (o.mode === "stub" && o.verify)
-    throw new BenchError("stub 不执行生成代码");
   if (
     o.resume &&
     (o.selection !== undefined ||

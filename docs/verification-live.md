@@ -11,7 +11,7 @@ Windows 安装与运行都通过 `wsl -l -q` 枚举发行版，默认选择列�
 3. 审批并确认契约。两个源码节点完成后自动验证。运行详情及历史中展开「联调验收」查看每轮结果。导出的 `manifest.json` 分别记录 execution 和 review。审批拒绝不会启动项目。
 4. 在已配置的环境中设置 `DEVFLOW_TEST_VERIFY=1` 再运行 `npm test`、`npm run build`、`npm run smoke`，可在本地额外执行真实隔离回归。单独运行 `node --import tsx --test server/verification.test.ts` 时也需设置该变量。
 
-[CI 的 sandbox 任务](../.github/workflows/ci.yml) 在 Ubuntu 上安装 Bubblewrap 和系统动态库，使用安装器指定版本的 Chromium。固定待办项目自检后，测试注入前端类型错误，断言只重跑前端，复检六项全部通过。隔离环境启动失败会使任务失败。该任务覆盖 Linux 执行路径，Windows 发行版发现另有单元测试。
+[CI 的 sandbox 任务](../.github/workflows/ci.yml) 在 Ubuntu 上安装 Bubblewrap 和系统动态库，使用安装器指定版本的 Chromium。固定待办项目自检后，测试注入前端类型错误，断言只重跑前端，复检六项全部通过。随后执行[五组固定需求的业务验收](benchmark.md)，并对五个可以启动的故障样例验证评分能识别错误。隔离环境启动失败会使任务失败。该任务覆盖 Linux 执行路径，Windows 发行版发现另有单元测试。
 
 ## 验收与返工
 

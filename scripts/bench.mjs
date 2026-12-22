@@ -1,11 +1,12 @@
 import { parseArgs } from "node:util";
-import { benchmark } from "../benchmark/runner.ts";
+import { join } from "node:path";
+import { benchmark, defaultDir } from "../benchmark/runner.ts";
 import { suite, BenchError } from "../benchmark/suite.ts";
-const usage = `npm run bench -- [--case B01,B02|all] [--repeat N] [--budget CNY] [--stop-after N]
+const usage = `npm run bench -- [--case B01,B02|all] [--repeat N] [--budget CNY] [--stop-after N] [--verify]
 npm run bench -- --resume <experimentId> [--budget CNY]
 npm run bench -- --mode live --model <profile> --budget CNY [--verify]
 npm run bench -- --list
-默认 stub，仅模拟费用，默认不含留出集。真实续跑必须再次指定 --mode live 和 --model。`;
+默认 stub，仅模拟费用，默认不含留出集。--verify 在真实沙箱运行项目并验收业务 API。真实续跑必须再次指定 --mode live 和 --model。`;
 async function main() {
   const s = { type: "string" },
     b = { type: "boolean" };
@@ -55,10 +56,14 @@ async function main() {
     });
     console.log(
       summary.simulated
-        ? "stub · Token 与费用均为模拟值，真实费用为 0，未执行业务验收"
+        ? "stub · Token 与费用均为模拟值，真实费用为 0"
         : "live · 费用为估算值",
     );
     console.log(JSON.stringify(summary, null, 2));
+    console.log(
+      "评测报告 · " +
+        join(defaultDir(), "benchmarks", summary.experimentId, "report.md"),
+    );
     if (summary.budgetExceeded)
       console.log(
         "预算不足，尚未发出下一次请求。可使用 --resume 和更高的总预算继续。",
@@ -70,7 +75,11 @@ async function main() {
           (summary.mode === "live" ? " --mode live --model <profile>" : ""),
       );
     if (controller.signal.aborted) process.exitCode = 130;
-    else if (summary.failed || summary.completed < summary.planned)
+    else if (
+      summary.failed ||
+      summary.completed < summary.planned ||
+      (summary.verify && summary.accepted !== summary.planned)
+    )
       process.exitCode = 2;
   } finally {
     process.off("SIGINT", stop);
