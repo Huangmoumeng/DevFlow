@@ -65,6 +65,16 @@ npm run bench -- --resume <experimentId>
 
 ## 费用上限与恢复
 
+## P2.3 预算档位矩阵
+
+使用 `npm run bench:matrix` 为同一需求集分别创建多个独立实验。每个档位拥有自己的 SQLite 记录、预算和恢复状态，结果保存在外部数据目录的 `matrices/<matrixId>/`，包括 `matrix.json` 和 `report.md`。
+
+```sh
+npm run bench:matrix -- --budget 0.2,0.6,2 --case all --repeat 1 --verify
+```
+
+矩阵报告并排显示计划数、完成数、业务通过率、可运行率、Token、已结算费用、待确认费用、P95 和预算不足样本。未完成样本不会被当成失败或通过。stub 档位只验证预算边界和报告逻辑，真实模型费用为零，不能据此推断质量曲线。真实模式必须显式传入 `--mode live --model <profile>` 和正预算，并确认每个档位都使用同一源码摘要和模型配置。
+
 ```sh
 npm run bench -- --case B02 --budget 0.001
 npm run bench -- --resume <experimentId> --budget 2

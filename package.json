@@ -1,6 +1,6 @@
 {
   "name": "devflow",
-  "version": "0.5.0",
+  "version": "0.5.1",
   "license": "MIT",
   "description": "DevFlow · 基于 LangGraph 的多角色工作流编排器",
   "scripts": {
@@ -13,6 +13,7 @@
     "start": "node dist/server/index.js",
     "verify:setup": "node scripts/setup-verification.mjs",
     "bench": "tsx scripts/bench.mjs",
+    "bench:matrix": "node scripts/bench-matrix.mjs",
     "format": "prettier --write server shared web vite.config.ts",
     "smoke": "node scripts/smoke.mjs",
     "test:dist": "node --test scripts/dist.test.mjs",

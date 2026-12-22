@@ -496,6 +496,7 @@ npm start
 npm run verify:setup
 npm run bench -- --mode stub --verify --case all --repeat 3
 npm run bench -- --resume <experimentId>
+npm run bench:matrix -- --budget 0.2,0.6,2 --case all --repeat 1 --verify
 ```
 
 [评分规则、费用预留和中断恢复](docs/benchmark.md) · [五组 stub 沙箱实测](docs/benchmark-stub.md)
