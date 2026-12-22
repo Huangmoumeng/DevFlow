@@ -12,7 +12,7 @@ import { root } from "../server/config.ts";
 import { summarizeMetrics, type NodeMetric } from "../shared/metrics.ts";
 import type { RunEvent } from "../shared/flow.ts";
 import { BenchError, type Case, baseline, provenance } from "./suite.ts";
-import { summarize, markdown, type Business } from "./scoring.ts";
+import { summarize, markdown, csv, type Business } from "./scoring.ts";
 
 export type Mode = "stub" | "live";
 export type Config = {
@@ -235,6 +235,7 @@ export function openExperiment(parent: string, id: string, create = false) {
       );
       write("summary.json", JSON.stringify(totals, null, 2) + "\n");
       write("report.md", markdown(stats, c));
+      write("report.csv", csv(stats));
       return totals;
     },
     close() {

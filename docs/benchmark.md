@@ -65,7 +65,7 @@ npm run bench -- --resume <experimentId>
 
 ## P2.3 预算档位矩阵
 
-使用 `npm run bench:matrix` 为同一需求集分别创建多个独立实验。每个档位拥有自己的 SQLite 记录、预算和恢复状态，结果保存在外部数据目录的 `matrices/<matrixId>/`，包括 `matrix.json` 和 `report.md`。
+使用 `npm run bench:matrix` 为同一需求集分别创建多个独立实验。每个档位拥有自己的 SQLite 记录、预算和恢复状态，结果保存在外部数据目录的 `matrices/<matrixId>/`，包括 `matrix.json`、`report.csv` 和 `report.md`。
 
 ```sh
 npm run bench:matrix -- --budget 0.2,0.6,2 --case all --repeat 1 --verify
@@ -107,6 +107,7 @@ npm run bench -- --resume <experimentId> --budget 2
 | lock.sqlite | 并发写锁，进程退出后释放 |
 | results.jsonl | 每次运行一行，包含状态、节点指标、验证阶段、文件摘要与 business 分项结果，不包含源码正文 |
 | summary.json | 计划和完成数量、暂停或预算不足、Token、预留、结算与各需求评分。比例为 0 到 1，actualCny 在 stub 下为 0，live 未对账时为 null |
+| report.csv | 按需求和 TOTAL 汇总的结构化指标，适合表格工具或后续脚本读取 |
 | report.md | 总体和逐需求的业务通过率、可运行率、费用、时延四张表与未通过检查项 |
 
 SQLite 在节点与费用变更时写入。JSON 和报告在实验开始、恢复与正常退出时刷新，异常退出后先恢复再查。工作区有未提交修改时，以 sourceHash 和配置快照辅助定位版本。文件摘要排除包含随机运行编号的 manifest.json。completed 表示流程结束。模型复审、运行验证和业务验收分别看 artifact.review、artifact.execution 和 business.accepted。未运行技术验证或启动失败时没有业务分项。

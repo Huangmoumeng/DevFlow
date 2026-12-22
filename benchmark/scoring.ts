@@ -154,6 +154,68 @@ export function summarize(rows: Row[], verify: boolean) {
   return { verify, ...aggregate(rows, verify), byCase };
 }
 type Stats = ReturnType<typeof aggregate>;
+const csvCell = (value: unknown) => {
+  if (value === null || value === undefined) return "";
+  const text = String(value);
+  return /[",\r\n]/.test(text) ? '"' + text.replaceAll('"', '""') + '"' : text;
+};
+const metricColumns = [
+  "caseId",
+  "planned",
+  "finished",
+  "runnable",
+  "runnableRate",
+  "accepted",
+  "passRate",
+  "meanScore",
+  "passedGroups",
+  "gradedGroups",
+  "tokens",
+  "estimatedCny",
+  "heldCny",
+  "meanMs",
+  "stdDevMs",
+  "p95Ms",
+] as const;
+type MetricColumn = (typeof metricColumns)[number];
+function metricRow(
+  caseId: string,
+  stats: Stats,
+): Record<MetricColumn, unknown> {
+  return {
+    caseId,
+    planned: stats.planned,
+    finished: stats.finished,
+    runnable: stats.runnable,
+    runnableRate: stats.runnableRate,
+    accepted: stats.accepted,
+    passRate: stats.passRate,
+    meanScore: stats.meanScore,
+    passedGroups: stats.passedGroups,
+    gradedGroups: stats.gradedGroups,
+    tokens: stats.tokens,
+    estimatedCny: stats.estimatedCny,
+    heldCny: stats.heldCny,
+    meanMs: stats.meanMs,
+    stdDevMs: stats.stdDevMs,
+    p95Ms: stats.p95Ms,
+  };
+}
+export function csv(stats: ReturnType<typeof summarize>) {
+  const rows = [
+    ...Object.entries(stats.byCase).map(([caseId, value]) =>
+      metricRow(caseId, value),
+    ),
+    metricRow("TOTAL", stats),
+  ];
+  return [
+    metricColumns.join(","),
+    ...rows.map((row) =>
+      metricColumns.map((key) => csvCell(row[key])).join(","),
+    ),
+    "",
+  ].join("\n");
+}
 export function markdown(
   stats: ReturnType<typeof summarize>,
   meta: {

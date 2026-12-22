@@ -50,6 +50,60 @@ export function matrixMarkdown(
   return lines.join("\n");
 }
 
+const csvCell = (value: unknown) => {
+  if (value === null || value === undefined) return "";
+  const text = String(value);
+  return /[",\r\n]/.test(text) ? '"' + text.replaceAll('"', '""') + '"' : text;
+};
+export function matrixCsv(
+  rows: Awaited<ReturnType<typeof benchmark>>[],
+  meta: { mode: string },
+) {
+  const columns = [
+    "budgetCny",
+    "experimentId",
+    "mode",
+    "planned",
+    "completed",
+    "failed",
+    "paused",
+    "budgetExceeded",
+    "accepted",
+    "passRate",
+    "runnable",
+    "runnableRate",
+    "tokens",
+    "estimatedCny",
+    "heldCny",
+    "meanMs",
+    "p95Ms",
+  ] as const;
+  const values = rows.map((row) => ({
+    budgetCny: row.limitCny,
+    experimentId: row.experimentId,
+    mode: meta.mode,
+    planned: row.planned,
+    completed: row.completed,
+    failed: row.failed,
+    paused: row.paused,
+    budgetExceeded: row.budgetExceeded,
+    accepted: row.accepted,
+    passRate: row.passRate,
+    runnable: row.runnable,
+    runnableRate: row.runnableRate,
+    tokens: row.inputTokens + row.outputTokens,
+    estimatedCny: row.estimatedCny,
+    heldCny: row.heldCny,
+    meanMs: row.meanMs,
+    p95Ms: row.p95Ms,
+  }));
+  return [
+    columns.join(","),
+    ...values.map((row) => columns.map((key) => csvCell(row[key])).join(",")),
+    "",
+  ].join("\n");
+}
+
 export async function budgetMatrix(options: MatrixOptions) {
   const budgets = validateBudgets(options.budgets);
   const matrixId = options.matrixId ?? randomUUID();
@@ -84,5 +138,8 @@ export async function budgetMatrix(options: MatrixOptions) {
       mode: 0o600,
     },
   );
+  writeFileSync(join(folder, "report.csv"), matrixCsv(results, meta), {
+    mode: 0o600,
+  });
   return { ...meta, folder, results };
 }

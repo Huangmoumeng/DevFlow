@@ -55,6 +55,9 @@ test("five pinned case contracts; default excludes holdout; repeat isolates runs
     assert.equal(jobs[i].artifact.execution, "unverified");
   }
   const dir = join(parent, summary.experimentId);
+  const reportCsv = readFileSync(join(dir, "report.csv"), "utf8");
+  assert.match(reportCsv, /^caseId,planned,finished,runnable,/);
+  assert.match(reportCsv, /TOTAL,10,10,/);
   for (const file of readdirSync(dir))
     assert.ok(!readFileSync(join(dir, file)).includes(sentinel));
   const c = JSON.parse(readFileSync(join(dir, "config.json"), "utf8"));

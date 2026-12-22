@@ -24,6 +24,9 @@ test("budget matrix isolates tiers and writes a reproducible report", async (t) 
   assert.match(report, /预算档位矩阵/);
   assert.match(report, /0\.00001/);
   assert.match(report, /质量曲线不能代表模型效果/);
+  const csv = readFileSync(join(result.folder, "report.csv"), "utf8");
+  assert.match(csv, /^budgetCny,experimentId,mode,planned,/);
+  assert.match(csv, /0\.00001,[0-9a-f-]+,stub,1,0,/);
   assert.match(
     readFileSync(join(result.folder, "matrix.json"), "utf8"),
     /"holdout": false/,
