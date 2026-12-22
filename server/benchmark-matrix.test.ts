@@ -24,6 +24,25 @@ test("budget matrix isolates tiers and writes a reproducible report", async (t) 
   assert.match(report, /预算档位矩阵/);
   assert.match(report, /0\.00001/);
   assert.match(report, /质量曲线不能代表模型效果/);
+  assert.match(
+    readFileSync(join(result.folder, "matrix.json"), "utf8"),
+    /"holdout": false/,
+  );
+});
+
+test("holdout mode is explicit and recorded", async (t) => {
+  const dataDir = mkdtempSync(join(tmpdir(), "devflow-holdout-"));
+  t.after(() => rmSync(dataDir, { recursive: true, force: true }));
+  const result = await budgetMatrix({
+    mode: "stub",
+    dataDir,
+    selection: "B05",
+    holdout: true,
+    budgets: [1],
+  });
+  assert.equal(result.holdout, true);
+  assert.deepEqual(result.results[0].planned, 1);
+  assert.equal(result.results[0].simulated, true);
 });
 
 test("matrix rejects invalid or repeated budget tiers", async () => {

@@ -1,6 +1,6 @@
 {
   "name": "devflow",
-  "version": "0.5.1",
+  "version": "0.6.0",
   "license": "MIT",
   "description": "DevFlow · 基于 LangGraph 的多角色工作流编排器",
   "scripts": {

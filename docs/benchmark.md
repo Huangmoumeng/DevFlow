@@ -75,6 +75,16 @@ npm run bench:matrix -- --budget 0.2,0.6,2 --case all --repeat 1 --verify
 
 矩阵报告并排显示计划数、完成数、业务通过率、可运行率、Token、已结算费用、待确认费用、P95 和预算不足样本。未完成样本不会被当成失败或通过。stub 档位只验证预算边界和报告逻辑，真实模型费用为零，不能据此推断质量曲线。真实模式必须显式传入 `--mode live --model <profile>` 和正预算，并确认每个档位都使用同一源码摘要和模型配置。
 
+## P2.4 真实模型与留出集
+
+留出集 B05 默认不参加开发集矩阵。使用 `--holdout` 可明确只运行 B05，矩阵元数据会记录 `holdout: true`，防止把留出结果和开发集混合。真实模型矩阵必须显式指定本地模型配置名，CLI 不加载项目 `.env`，密钥只由已有模型配置解析流程使用。
+
+```sh
+npm run bench:matrix -- --mode live --model QW --budget 1,2.5 --holdout --repeat 1 --verify
+```
+
+每个预算档位都会新建独立实验，使用相同的 B05 需求、契约、提示词版本、模型配置、隔离验证开关和代码摘要。低档位可能在请求前触发预算不足，未完成样本不进入通过率分母。live 报告中的金额是按本地价格配置和 API 用量估算的结果，提交前应脱敏检查 `matrix.json`、实验目录和报告。真实模型结果只能说明本次日期、模型、样本量和预算条件下的表现，不能外推到其他模型或需求集。
+
 ```sh
 npm run bench -- --case B02 --budget 0.001
 npm run bench -- --resume <experimentId> --budget 2

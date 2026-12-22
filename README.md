@@ -501,6 +501,8 @@ npm run bench:matrix -- --budget 0.2,0.6,2 --case all --repeat 1 --verify
 
 [评分规则、费用预留和中断恢复](docs/benchmark.md) · [五组 stub 沙箱实测](docs/benchmark-stub.md)
 
+[QW 留出集 live 矩阵实测](docs/benchmark-live-holdout.md) · 仅 1 个留出需求、每档 1 次，不能代表普遍模型质量。
+
 ### 数据迁移与恢复
 
 1. 关闭所有使用该数据目录的 DevFlow 服务。先完整备份原数据目录，包含隐藏文件。将备份和运行目录放在工作区与静态目录之外，限制为当前用户可读写。

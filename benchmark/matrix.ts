@@ -6,6 +6,7 @@ import { benchmark, defaultDir, type Options } from "./runner.ts";
 export type MatrixOptions = Omit<Options, "budget" | "resume"> & {
   budgets: number[];
   matrixId?: string;
+  holdout?: boolean;
 };
 
 function validateBudgets(values: number[]) {
@@ -18,12 +19,12 @@ function validateBudgets(values: number[]) {
 
 export function matrixMarkdown(
   rows: Awaited<ReturnType<typeof benchmark>>[],
-  meta: { matrixId: string; mode: string; budgets: number[] },
+  meta: { matrixId: string; mode: string; budgets: number[]; holdout: boolean },
 ) {
   const lines = [
     "# DevFlow 预算档位矩阵",
     "",
-    `矩阵 ${meta.matrixId} · ${meta.mode} · 档位 ${meta.budgets.join(", ")} 元`,
+    `矩阵 ${meta.matrixId} · ${meta.mode} · ${meta.holdout ? "留出集" : "开发集"} · 档位 ${meta.budgets.join(", ")} 元`,
     "",
     meta.mode === "stub"
       ? "固定 stub 只用于验证矩阵执行和预算边界。真实模型费用为 ¥0，质量曲线不能代表模型效果。"
@@ -43,7 +44,7 @@ export function matrixMarkdown(
   }
   lines.push(
     "",
-    "矩阵只比较相同需求集、重复次数、模型模式和验证开关。预算档位改变后应重新运行，禁止用不同源码摘要的实验拼接质量曲线。",
+    "矩阵只比较相同需求集、重复次数、模型配置和验证开关。预算档位改变后应重新运行，禁止用不同源码摘要的实验拼接质量曲线。",
     "",
   );
   return lines.join("\n");
@@ -66,6 +67,8 @@ export async function budgetMatrix(options: MatrixOptions) {
   const meta = {
     matrixId,
     mode: options.mode,
+    model: options.model ?? (options.mode === "stub" ? "stub-v2" : "未提供"),
+    holdout: options.holdout ?? false,
     budgets,
     created: new Date().toISOString(),
   };
