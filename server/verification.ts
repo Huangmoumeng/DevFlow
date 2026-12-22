@@ -16,7 +16,7 @@ cd "$HOME/.local/share/devflow/verify-v1"
 ulimit -t 90 -n 1024 -f 65536
 bwrap=bin/bwrap
 if test -x /usr/bin/bwrap; then bwrap=/usr/bin/bwrap; fi
-exec /usr/bin/timeout -k 2 110 "$bwrap" --unshare-all --die-with-parent --new-session --clearenv --cap-drop ALL \\
+exec /usr/bin/timeout -k 2 180 "$bwrap" --unshare-all --die-with-parent --new-session --clearenv --cap-drop ALL \\
  --setenv PATH /runtime/bin:/usr/bin --setenv HOME /tmp --setenv LANG C.UTF-8 \\
  --ro-bind /usr /usr --symlink usr/lib /lib --symlink usr/lib64 /lib64 --symlink usr/bin /bin \\
  --proc /proc --dev /dev --size 268435456 --tmpfs /tmp --size 67108864 --tmpfs /dev/shm \\
@@ -86,7 +86,7 @@ export async function verifyProject(
       stdio: ["pipe", "pipe", "pipe"],
     },
   );
-  const timeout = AbortSignal.timeout(125000);
+  const timeout = AbortSignal.timeout(195000);
   const stop = AbortSignal.any([signal, timeout]);
   const terminate = () => child.kill("SIGKILL");
   stop.addEventListener("abort", terminate, { once: true });
