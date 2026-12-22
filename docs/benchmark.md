@@ -75,6 +75,8 @@ npm run bench:matrix -- --budget 0.2,0.6,2 --case all --repeat 1 --verify
 
 ## P2.4 真实模型与留出集
 
+[P2.4 真实模型评测验收清单](p2.4-acceptance.md)记录 live 配置边界、报告字段和当前 QW 少量实测。完整矩阵需要按固定需求集和重复次数运行，单样本结果不能代表普遍质量。
+
 [v0.6.0 留出集实测](benchmark-live-holdout.md)使用 `--holdout` 只运行 B05，矩阵元数据记录 `holdout: true`。`bench:matrix` 省略 `--case` 时运行全部五组，开发集实验请显式指定 `--case B01,B02,B03,B04`。真实模型矩阵必须显式指定本地模型配置名，CLI 不加载项目 `.env`，密钥只由已有模型配置解析流程使用。
 
 ```sh
