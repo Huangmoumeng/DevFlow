@@ -1,47 +1,23 @@
 # DevFlow 版本记录
 
-## 0.6.0 · P2.4 真实模型预算矩阵与留出集（未发布）
+## [v0.6.0](https://github.com/Huangmoumeng/DevFlow/releases/tag/v0.6.0) · 2026-12-23
 
-2026-12-22
+本次发布收录从全栈源码交付到真实模型评测的改动。0.5.0 和 0.5.1 是开发期间的版本号，均随 v0.6.0 首次发布。[查看与 v0.4.0 的差异](https://github.com/Huangmoumeng/DevFlow/compare/v0.4.0...v0.6.0)。
 
-- 支持 `--mode live --model <profile> --holdout`，对留出集 B05 按多个预算档位独立运行。
-- 矩阵元数据记录模型、档位和留出集标记，避免将开发集和留出集结果混合。
-- 真实模型报告只保存脱敏统计，密钥继续由本地模型配置管理，不进入实验结果。
-- QW 留出集矩阵实测已归档，低预算档位正确停止，高预算档位通过 B05 的业务和隔离验收。详见 [live 报告](docs/benchmark-live-holdout.md)。
+### 源码交付与隔离验证
 
-## 0.5.1 · P2.3 预算档位矩阵（未发布）
+- 契约审批后并行生成 React 和 Express 源码，支持逐轮预览和 ZIP 导出。返工只替换指定文件，可显式删除本节点的非入口旧文件。
+- Bubblewrap 隔离环境执行类型检查、构建、服务启动和 Chromium 首页冒烟，失败时只重跑对应节点。Windows 支持选择 WSL 发行版。
+- [库存台账实测](docs/inventory-live.md)和[隔离返工实测](docs/verification-live.md)随提交 [58d6f00](https://github.com/Huangmoumeng/DevFlow/commit/58d6f00) 归档。
 
-2026-12-22
+### 全栈评测与预算矩阵
 
-- 新增 `npm run bench:matrix`，为同一评测集按多个预算档位创建独立实验。
-- 汇总业务通过率、可运行率、Token、费用、P95 和预算不足样本，避免把未完成样本误计入质量分母。
-- P2.3 当前仅用 stub 验证矩阵和恢复逻辑，真实模型评测仍需显式配置并单独记录。
-
-## 0.5.0 · P2.2 全栈项目业务验收（未发布）
-
-2026-12-22
-
-- `npm run bench -- --mode stub --verify --case all` 在真实隔离环境执行五组固定项目，每组七项 API 验收。覆盖并发写入、权限和状态变化，以及服务重启后的数据持久化。
-- 按需求与总体输出业务通过率、可运行率、费用和 P95 时延。未验证时保留“未测”，费用区分模拟值与真实支出。恢复实验复用终结样本。
-- 沙箱 CI 增加五个正常样例和五个故障样例，分别验证业务评分和错误识别能力。详见[评分规则](docs/benchmark.md)和[本地 stub 实测](docs/benchmark-stub.md)。本次未使用真实模型。
-
-## 未发布 · P1 隔离验证修复与 P2.1 评测基础设施
-
-2026-12-22
-
-- CI 新增 `sandbox` 任务。在 Bubblewrap 中运行固定待办项目，再给前端废弃文件注入类型错误，验证定向返工后类型检查、构建、启动和 Chromium 首页冒烟全部通过。
-- Windows 安装和运行时自动枚举 WSL 发行版，可用 `DEVFLOW_WSL_DISTRO` 指定。找不到发行版时给出查看和安装命令。
-- 源码节点返工支持用 `deleted` 显式移除本节点旧文件。未提及的文件保留，入口受保护，预览和 ZIP 使用最新快照，清单记录删除历史。详见[隔离验证与局部返工](docs/verification-live.md)。
-- 新增 [`npm run bench`](docs/benchmark.md)，提供 4 个开发用例和 1 个留出用例，支持固定契约、独立重复运行、实验费用预留、SQLite 中断恢复和结果摘要。默认使用本地 stub，本阶段仅验证评测流程，未测量真实模型效果或业务通过率。
-
-## 未发布 · P1 项目源码交付与隔离验证
-
-2026-12-22
-
-- 新增「项目源码」模式。契约审批后并行生成 React 和 Express 源码，按路径合并返工文件，支持逐轮预览、历史记录和 ZIP 导出。
-- 增加可选的隔离验证。前后端类型检查、生产构建、服务启动和 Chromium 首页冒烟的结果写入运行记录及导出清单。验证失败时只退回对应节点，复用其余产物。
-- [库存台账生成实测](docs/inventory-live.md)记录高强度思考截断、契约修订和实际运行结果。四阶段共 20 次模型请求，558,618 Token，估算 ¥1.76。
-- [验证与返工实测](docs/verification-live.md)从需求到首次保存用时约 4 分钟。另在副本注入类型错误并复测切换商品时的旧表单问题，合计 11 次请求，214,594 Token，估算 ¥0.47。
+| 阶段 | 提交 | 本次发布收录的内容 |
+| --- | --- | --- |
+| P2.1 | [d27aadc](https://github.com/Huangmoumeng/DevFlow/commit/d27aadc) | 5 组固定需求、独立重复实验、费用预留和 SQLite 中断恢复 |
+| P2.2 | [6eb84ac](https://github.com/Huangmoumeng/DevFlow/commit/6eb84ac) | [每组 7 项 API 验收](docs/benchmark.md)，区分业务通过率和可运行率。[固定样例](docs/benchmark-stub.md)通过 105 组检查，另有 5 个故障样例被识别 |
+| P2.3 | [961d705](https://github.com/Huangmoumeng/DevFlow/commit/961d705) | 各预算档位独立运行，汇总 Token、费用、P95 和预算不足样本 |
+| P2.4 | [c4cb435](https://github.com/Huangmoumeng/DevFlow/commit/c4cb435) | [B05 留出集实测](docs/benchmark-live-holdout.md)，每档 1 次。1 元档预算不足，2.5 元档通过 7/7 组业务验收 |
 
 ## [v0.4.0](https://github.com/Huangmoumeng/DevFlow/tree/v0.4.0) · 2026-12-22
 

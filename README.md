@@ -2,7 +2,7 @@
 
 [版本记录与评测索引](CHANGELOG.md) · [数据迁移与恢复](#数据迁移与恢复)
 
-当前开发版本：`0.6.0`（未发布）。正式发布版本仍为 `v0.4.0`。
+[最新正式版](https://github.com/Huangmoumeng/DevFlow/releases/latest) · [v0.6.0 全栈评测基线](https://github.com/Huangmoumeng/DevFlow/releases/tag/v0.6.0)
 
 [![DevFlow CI](https://github.com/Huangmoumeng/DevFlow/actions/workflows/ci.yml/badge.svg?branch=main)](https://github.com/Huangmoumeng/DevFlow/actions/workflows/ci.yml)
 [![License MIT](https://img.shields.io/badge/license-MIT-blue.svg)](LICENSE)

@@ -63,8 +63,6 @@ npm run bench -- --resume <experimentId>
 
 执行器使用项目源码模板的 LangGraph 流程，固定契约节点直接提供经共享 schema 验证的契约，审批节点确认摘要一致后自动批准。两者不产生模型费用。前后端并行，下游联调验收决定汇总或返工。不同项目及重复运行串行调度，不共享节点结果。相同配置的真实模型可能返回不同代码。
 
-## 费用上限与恢复
-
 ## P2.3 预算档位矩阵
 
 使用 `npm run bench:matrix` 为同一需求集分别创建多个独立实验。每个档位拥有自己的 SQLite 记录、预算和恢复状态，结果保存在外部数据目录的 `matrices/<matrixId>/`，包括 `matrix.json` 和 `report.md`。
@@ -77,13 +75,15 @@ npm run bench:matrix -- --budget 0.2,0.6,2 --case all --repeat 1 --verify
 
 ## P2.4 真实模型与留出集
 
-留出集 B05 默认不参加开发集矩阵。使用 `--holdout` 可明确只运行 B05，矩阵元数据会记录 `holdout: true`，防止把留出结果和开发集混合。真实模型矩阵必须显式指定本地模型配置名，CLI 不加载项目 `.env`，密钥只由已有模型配置解析流程使用。
+[v0.6.0 留出集实测](benchmark-live-holdout.md)使用 `--holdout` 只运行 B05，矩阵元数据记录 `holdout: true`。`bench:matrix` 省略 `--case` 时运行全部五组，开发集实验请显式指定 `--case B01,B02,B03,B04`。真实模型矩阵必须显式指定本地模型配置名，CLI 不加载项目 `.env`，密钥只由已有模型配置解析流程使用。
 
 ```sh
 npm run bench:matrix -- --mode live --model QW --budget 1,2.5 --holdout --repeat 1 --verify
 ```
 
 每个预算档位都会新建独立实验，使用相同的 B05 需求、契约、提示词版本、模型配置、隔离验证开关和代码摘要。低档位可能在请求前触发预算不足，未完成样本不进入通过率分母。live 报告中的金额是按本地价格配置和 API 用量估算的结果，提交前应脱敏检查 `matrix.json`、实验目录和报告。真实模型结果只能说明本次日期、模型、样本量和预算条件下的表现，不能外推到其他模型或需求集。
+
+## 费用上限与恢复
 
 ```sh
 npm run bench -- --case B02 --budget 0.001

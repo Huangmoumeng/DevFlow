@@ -1,5 +1,7 @@
 # DevFlow 0.5.0 · 五组固定项目沙箱回归
 
+本报告首次归档于 [6eb84ac](https://github.com/Huangmoumeng/DevFlow/commit/6eb84ac)，随 [v0.6.0](https://github.com/Huangmoumeng/DevFlow/releases/tag/v0.6.0) 发布。标题保留实验时的开发版本号。
+
 2026-12-22（北京时间）在 Windows、WSL2 Ubuntu x64、Node.js 24 和 Bubblewrap 下运行。每个项目独立编译、启动和重启，Chromium 只检查首页。使用固定 React 占位页和 Node.js HTTP + SQLite 后端。**本报告验证沙箱和业务评分流程，不能作为真实模型交付能力的证据。**
 
 ```sh
