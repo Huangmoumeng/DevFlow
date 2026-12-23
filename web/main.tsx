@@ -19,6 +19,7 @@ import { BudgetSettings } from "./budget-settings";
 import { ExecutionPanel } from "./execution-settings";
 import { ProjectStart } from "./project";
 import { ProjectExport } from "./project-export";
+import { BenchmarkCenter } from "./benchmark-center";
 import type { Catalog } from "../shared/models";
 import { useEffect, useState } from "react";
 import { createRoot } from "react-dom/client";
@@ -56,6 +57,7 @@ import {
   Settings2,
   ArrowDown,
   ChevronRight,
+  BarChart3,
 } from "lucide-react";
 import "@xyflow/react/dist/style.css";
 import "./style.css";
@@ -328,6 +330,7 @@ function Studio() {
     after: string;
   }>();
   const [history, setHistory] = useState<HistoryPage | null>(null);
+  const [benchmarkOpen, setBenchmarkOpen] = useState(false);
   const [paging, setPaging] = useState(false);
   const [tab, setTab] = useState<"config" | "result">("config");
   const { fitView, screenToFlowPosition } = useReactFlow();
@@ -918,6 +921,10 @@ function Studio() {
         >
           <History />
           历史
+        </button>
+        <button onClick={() => setBenchmarkOpen(true)}>
+          <BarChart3 />
+          评测中心
         </button>
         <button
           disabled={locked}
@@ -1631,6 +1638,7 @@ function Studio() {
           </article>
         </div>
       )}
+      {benchmarkOpen && <BenchmarkCenter close={() => setBenchmarkOpen(false)} />}
     </main>
   );
 }

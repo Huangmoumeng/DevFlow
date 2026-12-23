@@ -22,6 +22,13 @@ import {
   type Approval,
   type OutputOverride,
 } from "../shared/flow";
+import {
+  benchmarkCenterSchema,
+  benchmarkDetailSchema,
+  type BenchmarkCenter,
+  type BenchmarkDetail,
+  type BenchmarkKind,
+} from "../shared/benchmark-center";
 
 async function json<T>(res: Response, schema: z.ZodType<T>) {
   const parsed = schema.safeParse(await res.json().catch(() => null));
@@ -74,6 +81,18 @@ export async function getDraft() {
 }
 export async function getModels() {
   return json(await request("models"), catalogSchema);
+}
+export async function getBenchmarkCenter(): Promise<BenchmarkCenter> {
+  return json(await request("benchmarks"), benchmarkCenterSchema);
+}
+export async function getBenchmarkDetail(
+  kind: BenchmarkKind,
+  id: string,
+): Promise<BenchmarkDetail> {
+  return json(
+    await request("benchmarks/" + kind + "/" + encodeURIComponent(id)),
+    benchmarkDetailSchema,
+  );
 }
 export async function createModel(input: NewModel) {
   return json(await request("models", "POST", input), catalogSchema);

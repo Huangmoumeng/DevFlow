@@ -48,6 +48,11 @@ import { executionClock } from "./execution-clock.ts";
 import { verifyProject } from "./verification.ts";
 import { existsSync as hasFile } from "node:fs";
 import { workflowBudget } from "./budget.ts";
+import {
+  benchmarkDataDir,
+  createBenchmarkCenter,
+} from "./benchmark-center.ts";
+import { benchmarkKindSchema } from "../shared/benchmark-center.ts";
 
 export function createApp(env: NodeJS.ProcessEnv = process.env) {
   const folder = resolve(root, env.DEVFLOW_DATA_DIR || ".data");
@@ -55,6 +60,9 @@ export function createApp(env: NodeJS.ProcessEnv = process.env) {
     env.DEVFLOW_VERIFY === "1" ||
     (!env.DEVFLOW_VERIFY && hasFile(resolve(folder, "verify-v1.enabled")));
   const store = openStore(folder);
+  const benchmarkCenter = createBenchmarkCenter(
+    env.DEVFLOW_DATA_DIR?.trim() ? folder : benchmarkDataDir(env),
+  );
   const mode = env.OPENAI_API_KEY?.trim() ? "model" : "demo";
   function missingProfile(flow: Flow, completed: RunEvent[] = []) {
     const available = new Set(store.models.all().map((p) => p.id));
@@ -84,6 +92,17 @@ export function createApp(env: NodeJS.ProcessEnv = process.env) {
   app.use("/api", express.json({ limit: "256kb" }));
   app.get("/api/flow", (_, res) => {
     res.json({ flow: store.draft(), mode });
+  });
+  app.get("/api/benchmarks", (_, res) => {
+    res.json(benchmarkCenter.list());
+  });
+  app.get("/api/benchmarks/:kind/:id", (req, res) => {
+    const kind = benchmarkKindSchema.safeParse(req.params.kind);
+    if (!kind.success)
+      return res.status(400).json({ error: "评测记录类型无效" });
+    const detail = benchmarkCenter.detail(kind.data, req.params.id);
+    if (!detail) return res.status(404).json({ error: "评测记录不存在" });
+    res.json(detail);
   });
   app.get("/api/runs", (req, res) => {
     const before = cursorSchema.optional().safeParse(req.query.before);

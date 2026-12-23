@@ -677,3 +677,120 @@ pre {
 summary .pill {
   margin-left: 8px;
 }
+.benchmark-mask {
+  z-index: 11;
+}
+.benchmark-center {
+  width: min(1040px, 94vw);
+  max-height: 86vh;
+  overflow: hidden;
+}
+.benchmark-center h3,
+.benchmark-center h4 {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  margin: 0;
+}
+.benchmark-note {
+  margin-top: -5px;
+}
+.benchmark-layout {
+  display: grid;
+  grid-template-columns: minmax(230px, 0.8fr) minmax(0, 1.7fr);
+  gap: 18px;
+  min-height: 420px;
+}
+.benchmark-list {
+  overflow: auto;
+  padding-right: 6px;
+}
+.benchmark-list button {
+  display: block;
+  width: 100%;
+  text-align: left;
+  margin-bottom: 8px;
+  padding: 12px;
+}
+.benchmark-list button.selected {
+  border-color: var(--accent);
+  background: #f4f2ff;
+}
+.benchmark-list strong,
+.benchmark-list small,
+.benchmark-list span {
+  display: block;
+}
+.benchmark-list small,
+.benchmark-list span {
+  margin-top: 4px;
+  color: #758098;
+  font-size: 11px;
+  font-weight: 400;
+}
+.benchmark-detail {
+  min-width: 0;
+  overflow: auto;
+  border-left: 1px solid var(--border);
+  padding-left: 18px;
+}
+.benchmark-detail h4 {
+  font-size: 15px;
+}
+.benchmark-metrics {
+  display: grid;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  gap: 8px;
+  margin: 16px 0;
+}
+.benchmark-metrics span {
+  background: #f7f9fc;
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  padding: 9px;
+  color: #758098;
+  font-size: 11px;
+}
+.benchmark-metrics b {
+  display: block;
+  color: #18233b;
+  font-size: 14px;
+  margin-top: 3px;
+}
+.benchmark-report {
+  max-height: 330px;
+  overflow: auto;
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  background: #fbfcfe;
+}
+.benchmark-report pre {
+  white-space: pre-wrap;
+  margin: 0;
+  padding: 12px;
+  font: 12px/1.6 ui-monospace, SFMono-Regular, Consolas, monospace;
+}
+.benchmark-download {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  color: var(--accent);
+  margin-top: 10px;
+  font-size: 12px;
+}
+.error {
+  color: #b02439;
+}
+@media (max-width: 760px) {
+  .benchmark-layout {
+    grid-template-columns: 1fr;
+  }
+  .benchmark-detail {
+    border-left: 0;
+    border-top: 1px solid var(--border);
+    padding: 18px 0 0;
+  }
+  .benchmark-metrics {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+}
