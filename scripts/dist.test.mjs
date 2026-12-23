@@ -89,6 +89,12 @@ test("compiled service starts outside the project with only dist and installed d
   try {
     const get = (path) =>
       fetch(url + path, { signal: AbortSignal.timeout(5000) });
+    const health = await get("/api/health");
+    assert.equal(health.status, 200);
+    const healthBody = await health.json();
+    assert.equal(healthBody.status, "ok");
+    assert.equal(healthBody.version, "0.7.0");
+    assert.equal(healthBody.database, "ok");
     const index = await get("/");
     assert.equal(index.status, 200);
     const asset = (await index.text()).match(

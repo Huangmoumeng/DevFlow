@@ -46,7 +46,7 @@ import { supportsThinkingSwitch } from "../shared/tokens.ts";
 import { callTimeoutMs } from "../shared/execution.ts";
 import { executionClock } from "./execution-clock.ts";
 import { verifyProject } from "./verification.ts";
-import { existsSync as hasFile } from "node:fs";
+import { existsSync as hasFile, readFileSync } from "node:fs";
 import { workflowBudget } from "./budget.ts";
 import {
   benchmarkDataDir,
@@ -60,6 +60,13 @@ export function createApp(env: NodeJS.ProcessEnv = process.env) {
     env.DEVFLOW_VERIFY === "1" ||
     (!env.DEVFLOW_VERIFY && hasFile(resolve(folder, "verify-v1.enabled")));
   const store = openStore(folder);
+  let version = "unknown";
+  try {
+    version = JSON.parse(readFileSync(join(root, "package.json"), "utf8"))
+      .version;
+  } catch {
+    // A dist-only copy can run without package metadata.
+  }
   const benchmarkCenter = createBenchmarkCenter(
     env.DEVFLOW_DATA_DIR?.trim() ? folder : benchmarkDataDir(env),
   );
@@ -90,6 +97,28 @@ export function createApp(env: NodeJS.ProcessEnv = process.env) {
     next();
   });
   app.use("/api", express.json({ limit: "256kb" }));
+  app.get("/api/health", (_, res) => {
+    try {
+      store.draft();
+      return res.json({
+        status: "ok",
+        version,
+        mode,
+        database: "ok",
+        verification: verificationAvailable ? "enabled" : "disabled",
+        uptimeSec: Math.floor(process.uptime()),
+      });
+    } catch {
+      return res.status(503).json({
+        status: "degraded",
+        version,
+        mode,
+        database: "error",
+        verification: verificationAvailable ? "enabled" : "disabled",
+        uptimeSec: Math.floor(process.uptime()),
+      });
+    }
+  });
   app.get("/api/flow", (_, res) => {
     res.json({ flow: store.draft(), mode });
   });
