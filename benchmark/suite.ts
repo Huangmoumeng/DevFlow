@@ -33,6 +33,21 @@ export const baseline = z
       .refine((r) => r.cached <= r.input),
   })
   .parse(json("benchmark/configs/baseline.json"));
+export const variantSchema = z.strictObject({
+  effort: z.enum(["low", "high", "max"]),
+  rework: z.enum(["none", "full", "targeted"]),
+  fixture: z.enum(["clean", "frontend-error"]),
+});
+export type Variant = z.infer<typeof variantSchema>;
+export function presetFor(variant?: Variant) {
+  return variant
+    ? {
+        ...baseline,
+        thinkingEffort: variant.effort,
+        maxRevisions: variant.rework === "none" ? 0 : baseline.maxRevisions,
+      }
+    : baseline;
+}
 const manifest = z.strictObject({
   id: z.string().regex(/^B\d{2}$/),
   name: z.string().min(1),
@@ -42,7 +57,7 @@ const manifest = z.strictObject({
   focus: z.array(z.string().min(1)).min(1),
 });
 export class BenchError extends Error {}
-export function suite(selection?: string, verify = false) {
+export function suite(selection?: string, verify = false, preset = baseline) {
   const all = readdirSync(join(root, "benchmark/cases"), {
     withFileTypes: true,
   })
@@ -55,10 +70,10 @@ export function suite(selection?: string, verify = false) {
       const task = text(base + "task.md");
       const contract = contractSchema.parse(json(base + "contract.json"));
       const flow = buildProject("files", task);
-      flow.execution!.thinkingEffort = baseline.thinkingEffort;
+      flow.execution!.thinkingEffort = preset.thinkingEffort;
       flow.execution!.verifyProject = verify;
       flow.steps.find((s) => s.role === "condition")!.maxRevisions =
-        baseline.maxRevisions;
+        preset.maxRevisions;
       return {
         ...meta,
         contract,
@@ -98,6 +113,7 @@ export function provenance() {
   }
   const files = [
     "scripts/bench.mjs",
+    "scripts/bench-compare.mjs",
     ...readdirSync(join(root, "benchmark/fixtures"))
       .filter((n) => n.endsWith(".ts"))
       .map((n) => "benchmark/fixtures/" + n),

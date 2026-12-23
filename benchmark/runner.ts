@@ -12,6 +12,7 @@ import { ExecutionFailure } from "../server/failures.ts";
 import { workflowBudget, type Reserve } from "../server/budget.ts";
 import { verifyProject } from "../server/verification.ts";
 import { assembleProject } from "../shared/project-files.ts";
+import { supportsThinkingSwitch } from "../shared/tokens.ts";
 import { runEventSchema, type RunEvent } from "../shared/flow.ts";
 import {
   baseline,
@@ -20,6 +21,9 @@ import {
   suite,
   BenchError,
   type Case,
+  presetFor,
+  variantSchema,
+  type Variant,
 } from "./suite.ts";
 import {
   account,
@@ -40,6 +44,7 @@ export type Options = {
   budget?: number;
   resume?: string;
   verify?: boolean;
+  variant?: Variant;
   dataDir?: string;
   stopAfter?: number;
   signal?: AbortSignal;
@@ -93,17 +98,21 @@ export function fixtureFiles(id: string) {
     ).replaceAll("\r\n", "\n"),
   }));
 }
-function stub(item: Case, reserve: Reserve): Agent {
+function stub(item: Case, reserve: Reserve, variant?: Variant): Agent {
   return async (step, task, upstream, signal, metric, context) => {
     await yieldLoop();
     signal.throwIfAborted();
     const label = JSON.stringify(item.id + " · " + item.name + " · stub");
+    const fault = variant?.fixture === "frontend-error" && context?.round === 1;
+    // With verification enabled the real compiler stops the first review.
+    // Without it the deterministic reviewer exercises the same feedback edge.
+    const reject = fault && !item.flow.execution?.verifyProject;
     const output =
       step.role === "condition"
         ? JSON.stringify({
-            passed: true,
-            feedback: "仅验证评测流程",
-            targets: [],
+            passed: !reject,
+            feedback: reject ? "修复前端 TS2322" : "仅验证评测流程",
+            targets: reject ? [item.flow.steps.find(s=>s.role==="web")!.id] : [],
           })
         : step.format === "files"
           ? JSON.stringify({
@@ -114,6 +123,7 @@ function stub(item: Case, reserve: Reserve): Agent {
                       {
                         path: "frontend/src/App.tsx",
                         content:
+                          (fault ? 'const broken: number = "wrong";\n' : "") +
                           "export default function App(){return <main>{" +
                           label +
                           "}</main>}\n",
@@ -142,6 +152,7 @@ function stub(item: Case, reserve: Reserve): Agent {
     const tokens = (s: string) => Math.ceil(Buffer.byteLength(s) / 4);
     const m = metric!;
     m.model = "stub-v2";
+    if (variant) m.thinkingEffort = item.flow.execution?.thinkingEffort;
     m.maxOutputTokens = step.maxOutputTokens!;
     const settle = reserve(step.id, m, body, m.maxOutputTokens);
     m.usage = { input: tokens(body), output: tokens(output) };
@@ -220,7 +231,7 @@ async function trial(
   const flow = item.flow;
   const agent = env
     ? modelAgent(env, undefined, undefined, { ...flow.execution, reserve })
-    : stub(item, reserve);
+    : stub(item, reserve, config.variant);
   const emit = (event: RunEvent) => {
     if (closed) return;
     if (
@@ -269,6 +280,7 @@ async function trial(
             return verification;
           }
         : undefined,
+      config.variant?.rework === "full" ? "full" : "targeted",
     );
   try {
     // The contract is a versioned input, not an additional model prediction.
@@ -345,7 +357,8 @@ export async function benchmark(o: Options) {
     o.resume &&
     (o.selection !== undefined ||
       o.repeat !== undefined ||
-      o.verify !== undefined)
+      o.verify !== undefined ||
+      o.variant !== undefined)
   )
     throw new BenchError("续跑不能改变需求、次数或验证模式");
   for (const n of [o.repeat, o.stopAfter])
@@ -353,9 +366,14 @@ export async function benchmark(o: Options) {
       throw new BenchError("次数应为正整数");
   if (o.budget !== undefined && (!Number.isFinite(o.budget) || o.budget <= 0))
     throw new BenchError("预算应为正数");
-  const fresh = o.resume ? undefined : suite(o.selection, o.verify);
+  const variant = variantSchema.optional().parse(o.variant);
+  const preset = presetFor(variant);
+  const fresh = o.resume ? undefined : suite(o.selection, o.verify, preset);
   const environment = provenance();
   const model = profile(o.mode, dir, o.model);
+  if (variant && o.mode === "live" &&
+      (variant.fixture !== "clean" || !supportsThinkingSwitch(model.model)))
+    throw new BenchError("live 对照要求支持思考强度的模型，且禁止注入 stub 故障");
   const store = openExperiment(join(dir, "benchmarks"), id, !o.resume);
   try {
     if (fresh)
@@ -367,7 +385,8 @@ export async function benchmark(o: Options) {
         profileHash: model.profileHash,
         created: now(),
         environment,
-        preset: baseline,
+        preset,
+        ...(variant && {variant, variantHash: hash({baseline, variant})}),
         cases: fresh,
         repeat: o.repeat ?? 1,
         budgets: [{ at: now(), limit: o.budget ?? 5 }],
@@ -382,13 +401,17 @@ export async function benchmark(o: Options) {
     )
       throw new BenchError("恢复时须显式使用原模式和相同模型配置");
     if (o.resume) {
+      const restored = variantSchema.optional().parse(c.variant);
+      const expected = presetFor(restored);
       const current = suite(
         c.cases.map((v) => v.id).join(","),
         c.cases[0].flow.execution?.verifyProject,
+        expected,
       );
       if (
         hash(current) !== hash(c.cases) ||
-        hash(c.preset) !== hash(baseline) ||
+        hash(c.preset) !== hash(expected) ||
+        c.variantHash !== (restored ? hash({baseline, variant: restored}) : undefined) ||
         c.environment.sourceHash !== environment.sourceHash ||
         c.environment.lockHash !== environment.lockHash ||
         c.environment.node !== environment.node

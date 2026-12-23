@@ -14,6 +14,7 @@
     "verify:setup": "node scripts/setup-verification.mjs",
     "bench": "tsx scripts/bench.mjs",
     "bench:matrix": "node scripts/bench-matrix.mjs",
+    "bench:compare": "tsx scripts/bench-compare.mjs",
     "format": "prettier --write server shared web vite.config.ts",
     "smoke": "node scripts/smoke.mjs",
     "test:dist": "node --test scripts/dist.test.mjs",

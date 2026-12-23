@@ -93,6 +93,7 @@ export async function execute(
   history: readonly RunEvent[] = [],
   modelWork: (step: Step) => boolean = () => false,
   verify?: Verifier,
+  revisionScope: "targeted" | "full" = "targeted",
 ) {
   const parents = validateGraph(flow);
   const evidence = evidenceIndex(history);
@@ -462,7 +463,9 @@ export async function execute(
     ) {
       const { feedback, targets } = decision.decision;
       const active = inputsFor(flow, step, results).ids;
-      for (const id of targets?.length ? targets : active) {
+      // The full-rework benchmark keeps the original diagnosis but revisits both writers.
+      const targeted = revisionScope === "targeted";
+      for (const id of targeted && targets?.length ? targets : active) {
         const localErrors = decision.verification?.checks.filter(
           (c) => c.error && checkRole(c.stage) === steps.get(id)?.role,
         );
@@ -473,7 +476,7 @@ export async function execute(
           localErrors?.length && decision.verification
             ? checkSummary({ ...decision.verification, checks: localErrors })
             : feedback,
-          decision.decision.parts,
+          targeted ? decision.decision.parts : undefined,
         );
       }
       decision = await invoke(
