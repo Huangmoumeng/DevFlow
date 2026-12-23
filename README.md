@@ -2,7 +2,7 @@
 
 [版本记录与评测索引](CHANGELOG.md) · [数据迁移与恢复](#数据迁移与恢复)
 
-[最新正式版](https://github.com/Huangmoumeng/DevFlow/releases/latest) · [v0.6.0 全栈评测基线](https://github.com/Huangmoumeng/DevFlow/releases/tag/v0.6.0)
+[最新正式版](https://github.com/Huangmoumeng/DevFlow/releases/latest) · [v0.7.0 P2 评测与回归基线](https://github.com/Huangmoumeng/DevFlow/releases/tag/v0.7.0)
 
 [![DevFlow CI](https://github.com/Huangmoumeng/DevFlow/actions/workflows/ci.yml/badge.svg?branch=main)](https://github.com/Huangmoumeng/DevFlow/actions/workflows/ci.yml)
 [![License MIT](https://img.shields.io/badge/license-MIT-blue.svg)](LICENSE)
@@ -503,7 +503,7 @@ npm run bench:matrix -- --budget 0.2,0.6,2 --case all --repeat 1 --verify
 
 [评分规则、费用预留和中断恢复](docs/benchmark.md) · [五组 stub 沙箱实测](docs/benchmark-stub.md)
 
-[评测中心验收清单](docs/p2.6-acceptance.md) · [P2.7 CI 回归验收清单](docs/p2.7-acceptance.md) · 启动服务后可从顶部“评测中心”只读查看外部数据目录中的实验摘要、矩阵、对照报告并下载 CSV。
+[评测中心验收清单](docs/p2.6-acceptance.md) · [P2.7 CI 回归验收清单](docs/p2.7-acceptance.md) · [P2.8 人工抽检验收清单](docs/p2.8-acceptance.md) · 启动服务后可从顶部“评测中心”只读查看外部数据目录中的实验摘要、矩阵、对照报告并下载 CSV。
 
 [QW 留出集 live 矩阵实测](docs/benchmark-live-holdout.md) · 仅 1 个留出需求、每档 1 次，不能代表普遍模型质量。
 

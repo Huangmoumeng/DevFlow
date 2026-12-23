@@ -1,5 +1,16 @@
 # DevFlow 版本记录
 
+## [v0.7.0](https://github.com/Huangmoumeng/DevFlow/releases/tag/v0.7.0) · 2026-12-23
+
+本次发布完成 P2 评测验证链路，覆盖评测中心、CI 回归和人工抽检重算。P2.8 的验收清单记录了抽检口径、未知判定拒绝、报告重算和评测中心回归结果。
+
+### P2 评测中心与回归验证
+
+- 评测中心只读查看 benchmark、预算矩阵和对照实验，提供脱敏摘要、Markdown 报告和 CSV 下载。
+- CI 回归工作流覆盖完整测试、stub 评测、构建产物、浏览器 smoke、Bubblewrap 隔离验证和业务验收。
+- 人工抽检支持按 finding ID 标记 `true_positive` / `false_positive`，只对已复核意见计算误报率，未知 ID 和非法值会被拒绝。
+- [P2.6 评测中心验收清单](docs/p2.6-acceptance.md)、[P2.7 CI 回归验收清单](docs/p2.7-acceptance.md)和[P2.8 人工抽检验收清单](docs/p2.8-acceptance.md)已归档。
+
 ## [v0.6.0](https://github.com/Huangmoumeng/DevFlow/releases/tag/v0.6.0) · 2026-12-23
 
 本次发布收录从全栈源码交付到真实模型评测的改动。0.5.0 和 0.5.1 是开发期间的版本号，均随 v0.6.0 首次发布。[查看与 v0.4.0 的差异](https://github.com/Huangmoumeng/DevFlow/compare/v0.4.0...v0.6.0)。
