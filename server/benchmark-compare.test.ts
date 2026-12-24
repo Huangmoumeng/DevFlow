@@ -68,3 +68,25 @@ test("P2.5 budget and thinking axes keep independent stub variants", async (t) =
   );
   assert.ok(thinking.rows.every((row) => row.completed === 1));
 });
+
+test("thinking comparison can select low and high with an explicit per-trial budget", async (t) => {
+  const dataDir = mkdtempSync(join(tmpdir(), "devflow-compare-thinking-"));
+  t.after(() => rmSync(dataDir, { recursive: true, force: true }));
+  const result = await compare({
+    mode: "stub",
+    dataDir,
+    axis: "thinking",
+    efforts: ["low", "high"],
+    budget: 30,
+    selection: "B02,B05",
+  });
+  assert.deepEqual(
+    result.rows.map((row) => [row.effort, row.budget, row.planned]),
+    [
+      ["low", 30, 2],
+      ["high", 30, 2],
+    ],
+  );
+  assert.ok(result.rows.every((row) => row.completed === 2));
+  assert.match(readFileSync(join(result.folder, "comparison.md"), "utf8"), /stub/);
+});

@@ -121,6 +121,7 @@ export async function budgetMatrix(options: MatrixOptions) {
   const meta = {
     matrixId,
     mode: options.mode,
+    ownerId: process.env.DEVFLOW_AUTH_USER?.trim() || "local",
     model: options.model ?? (options.mode === "stub" ? "stub-v2" : "未提供"),
     holdout: options.holdout ?? false,
     budgets,

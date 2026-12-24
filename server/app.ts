@@ -48,11 +48,9 @@ import { executionClock } from "./execution-clock.ts";
 import { verifyProject } from "./verification.ts";
 import { existsSync as hasFile, readFileSync } from "node:fs";
 import { workflowBudget } from "./budget.ts";
-import {
-  benchmarkDataDir,
-  createBenchmarkCenter,
-} from "./benchmark-center.ts";
+import { benchmarkDataDir, createBenchmarkCenter } from "./benchmark-center.ts";
 import { benchmarkKindSchema } from "../shared/benchmark-center.ts";
+import { createAuth } from "./auth.ts";
 
 export function createApp(env: NodeJS.ProcessEnv = process.env) {
   const folder = resolve(root, env.DEVFLOW_DATA_DIR || ".data");
@@ -60,19 +58,33 @@ export function createApp(env: NodeJS.ProcessEnv = process.env) {
     env.DEVFLOW_VERIFY === "1" ||
     (!env.DEVFLOW_VERIFY && hasFile(resolve(folder, "verify-v1.enabled")));
   const store = openStore(folder);
+  const auth = createAuth(store.database, env);
+  const ownerId = (req?: express.Request) =>
+    auth.enabled ? (req?.authUser?.id ?? auth.user.id) : undefined;
+  if (auth.enabled) {
+    store.models.migrateLegacy(auth.user.id);
+    store.migrateDraft(auth.user.id);
+    store.migrateRuns(auth.user.id);
+  }
   let version = "unknown";
   try {
-    version = JSON.parse(readFileSync(join(root, "package.json"), "utf8"))
-      .version;
+    version = JSON.parse(
+      readFileSync(join(root, "package.json"), "utf8"),
+    ).version;
   } catch {
     // A dist-only copy can run without package metadata.
   }
   const benchmarkCenter = createBenchmarkCenter(
     env.DEVFLOW_DATA_DIR?.trim() ? folder : benchmarkDataDir(env),
+    undefined,
   );
   const mode = env.OPENAI_API_KEY?.trim() ? "model" : "demo";
-  function missingProfile(flow: Flow, completed: RunEvent[] = []) {
-    const available = new Set(store.models.all().map((p) => p.id));
+  function missingProfile(
+    flow: Flow,
+    completed: RunEvent[] = [],
+    userId?: string,
+  ) {
+    const available = new Set(store.models.all(userId).map((p) => p.id));
     return flow.steps.some(
       (s) =>
         s.modelId &&
@@ -97,9 +109,20 @@ export function createApp(env: NodeJS.ProcessEnv = process.env) {
     next();
   });
   app.use("/api", express.json({ limit: "256kb" }));
+  app.get("/api/auth/me", (req, res) => {
+    const user = auth.current(req);
+    if (!user) return res.status(401).json({ error: "请先登录" });
+    res.json({ authenticated: true, user });
+  });
+  app.post("/api/auth/login", (req, res) => auth.login(req, res));
+  app.post("/api/auth/logout", (req, res) => auth.logout(req, res));
+  app.use("/api", (req, res, next) => {
+    if (req.path === "/health" || req.path.startsWith("/auth/")) return next();
+    return auth.requireUser(req, res, next);
+  });
   app.get("/api/health", (_, res) => {
     try {
-      store.draft();
+      store.draft(auth.enabled ? auth.user.id : "local");
       return res.json({
         status: "ok",
         version,
@@ -119,17 +142,28 @@ export function createApp(env: NodeJS.ProcessEnv = process.env) {
       });
     }
   });
-  app.get("/api/flow", (_, res) => {
-    res.json({ flow: store.draft(), mode });
+  app.get("/api/flow", (req, res) => {
+    res.json({
+      flow: store.draft(ownerId(req) ?? "local"),
+      mode,
+    });
   });
-  app.get("/api/benchmarks", (_, res) => {
-    res.json(benchmarkCenter.list());
+  app.get("/api/benchmarks", (req, res) => {
+    res.json(
+      createBenchmarkCenter(
+        env.DEVFLOW_DATA_DIR?.trim() ? folder : benchmarkDataDir(env),
+        ownerId(req),
+      ).list(),
+    );
   });
   app.get("/api/benchmarks/:kind/:id", (req, res) => {
     const kind = benchmarkKindSchema.safeParse(req.params.kind);
     if (!kind.success)
       return res.status(400).json({ error: "评测记录类型无效" });
-    const detail = benchmarkCenter.detail(kind.data, req.params.id);
+    const detail = createBenchmarkCenter(
+      env.DEVFLOW_DATA_DIR?.trim() ? folder : benchmarkDataDir(env),
+      ownerId(req),
+    ).detail(kind.data, req.params.id);
     if (!detail) return res.status(404).json({ error: "评测记录不存在" });
     res.json(detail);
   });
@@ -141,7 +175,11 @@ export function createApp(env: NodeJS.ProcessEnv = process.env) {
     if (!page)
       return res.status(400).json({ error: "历史游标已失效，请重新打开历史" });
     if (page.next) res.setHeader("X-Next-Cursor", page.next);
-    res.json(page.runs);
+    res.json(
+      auth.enabled
+        ? page.runs.filter((run) => owns(run, ownerId(req) ?? "local"))
+        : page.runs,
+    );
   });
   app.put("/api/flow", (req, res) => {
     const flow = flowSchema.safeParse(req.body);
@@ -154,26 +192,41 @@ export function createApp(env: NodeJS.ProcessEnv = process.env) {
     } catch (e) {
       return res.status(400).json({ error: (e as Error).message });
     }
-    if (missingProfile(flow.data)) return res.status(409).json(missing);
-    store.saveDraft(flow.data);
+    if (missingProfile(flow.data, [], ownerId(req)))
+      return res.status(409).json(missing);
+    store.saveDraft(flow.data, ownerId(req) ?? "local");
     res.json({ saved: true });
   });
 
   let active: { stream: RunStream; controller: AbortController } | undefined;
   let unsaved: RunStream | undefined;
   let closing = false;
-  function findRun(id: string) {
-    if (active?.stream.run.id === id) return active.stream.run;
-    if (unsaved?.run.id === id) return unsaved.run;
-    return store.readRun(id);
+  function owns(run: Run, userId = auth.user.id) {
+    // Records from before P3.2 have no owner. The configured account is the
+    // migration owner so existing local history remains readable.
+    return !auth.enabled || !run.ownerId || run.ownerId === userId;
   }
-  app.get("/api/runs/active", (_, res) => {
-    res.json({ run: active?.stream.run ?? null });
+  function findRun(id: string, userId = auth.user.id) {
+    const run =
+      active?.stream.run.id === id
+        ? active.stream.run
+        : unsaved?.run.id === id
+          ? unsaved.run
+          : store.loadRun(id);
+    return run && owns(run, userId) ? run : undefined;
+  }
+  app.get("/api/runs/active", (req, res) => {
+    res.json({
+      run:
+        active && owns(active.stream.run, ownerId(req) ?? "local")
+          ? active.stream.run
+          : null,
+    });
   });
   app.get("/api/runs/:id", (req, res) => {
     const id = cursorSchema.safeParse(req.params.id);
     if (!id.success) return res.status(400).json({ error: "运行编号无效" });
-    const run = findRun(id.data);
+    const run = findRun(id.data, ownerId(req) ?? "local");
     if (!run) return res.status(404).json({ error: "运行记录不存在" });
     res.json({ run });
   });
@@ -187,7 +240,7 @@ export function createApp(env: NodeJS.ProcessEnv = process.env) {
       return res
         .status(400)
         .json({ error: "运行编号、执行次数或事件序号无效" });
-    const run = findRun(id.data);
+    const run = findRun(id.data, ownerId(req) ?? "local");
     if (!run) return res.status(404).json({ error: "运行记录不存在" });
     const latest = run.checkpoint?.attempt ?? 1;
     if (attempt.data && attempt.data > latest)
@@ -203,7 +256,7 @@ export function createApp(env: NodeJS.ProcessEnv = process.env) {
     const input = cancelSchema.safeParse(req.body ?? {});
     if (!id.success || !input.success)
       return res.status(400).json({ error: "取消参数无效" });
-    if (!findRun(id.data))
+    if (!findRun(id.data, ownerId(req) ?? "local"))
       return res.status(404).json({ error: "运行记录不存在" });
     if (
       !active ||
@@ -224,6 +277,7 @@ export function createApp(env: NodeJS.ProcessEnv = process.env) {
       store.draft,
       () => !!active || suggesting,
       verificationAvailable,
+      ownerId,
     ),
   );
   app.post("/api/runs/:id/patch", async (req, res) => {
@@ -233,7 +287,7 @@ export function createApp(env: NodeJS.ProcessEnv = process.env) {
       return res
         .status(400)
         .json({ error: "请检查引用、文件和替换文本（最多 100 行、12 KiB）" });
-    const run = store.readRun(id.data);
+    const run = findRun(id.data, ownerId(req) ?? "local");
     if (!run) return res.status(404).json({ error: "没有已保存的运行记录" });
     const step = run.flow.steps.find((s) => s.id === input.data.nodeId);
     if (!step) return res.status(404).json({ error: "未找到对应的审查节点" });
@@ -248,7 +302,11 @@ export function createApp(env: NodeJS.ProcessEnv = process.env) {
     try {
       const config =
         outbound && step.modelId
-          ? store.models.resolveModel(step.modelId, env)
+          ? store.models.resolveModel(
+              step.modelId,
+              env,
+              run.ownerId ?? ownerId(req),
+            )
           : env;
       if (!config) return res.status(409).json(missing);
       const result = await proposePatch(
@@ -304,7 +362,8 @@ export function createApp(env: NodeJS.ProcessEnv = process.env) {
         .json({ error: "请检查审查文件的路径、内容、大小及数量" });
     if (!review.data && parsed.data.steps.some((s) => s.role === "static"))
       return res.status(400).json({ error: "静态检查需要先选择审查文件" });
-    if (missingProfile(parsed.data)) return res.status(409).json(missing);
+    if (missingProfile(parsed.data, [], ownerId(req)))
+      return res.status(409).json(missing);
     if (
       parsed.data.steps.some((s) => usesModel(s, mode)) &&
       review.data &&
@@ -319,6 +378,7 @@ export function createApp(env: NodeJS.ProcessEnv = process.env) {
     const run: Run = {
       id: crypto.randomUUID(),
       created: Date.now(),
+      ownerId: auth.current(req)?.id ?? "local",
       flow: parsed.data,
       mode: executionMode(parsed.data, mode),
       defaultMode: parsed.data.steps.some((s) => s.modelId) ? mode : undefined,
@@ -337,7 +397,7 @@ export function createApp(env: NodeJS.ProcessEnv = process.env) {
     const input = forkSchema.safeParse(req.body);
     if (!id.success || !input.success)
       return res.status(400).json({ error: "请指定检查点版本和事件序号" });
-    const original = store.readRun(id.data);
+    const original = findRun(id.data, ownerId(req) ?? "local");
     if (!original) return res.status(404).json({ error: "运行记录不存在" });
     const { revision, seq, review } = input.data;
     const index = original.checkpoint?.index;
@@ -355,7 +415,7 @@ export function createApp(env: NodeJS.ProcessEnv = process.env) {
       return res
         .status(409)
         .json({ error: "请恢复原运行模式后再从该版本运行" });
-    if (missingProfile(original.flow, events))
+    if (missingProfile(original.flow, events, ownerId(req)))
       return res.status(409).json(missing);
     const repository = review && indexSources(review.files);
     const files = repository?.map(({ path, digest }) => ({ path, digest }));
@@ -372,6 +432,7 @@ export function createApp(env: NodeJS.ProcessEnv = process.env) {
     const run: Run = {
       id: crypto.randomUUID(),
       created: Date.now(),
+      ownerId: auth.current(req)?.id ?? "local",
       flow: original.flow,
       mode: original.mode,
       defaultMode: original.defaultMode,
@@ -396,7 +457,7 @@ export function createApp(env: NodeJS.ProcessEnv = process.env) {
             ? "审批参数无效，拒绝时请填写原因"
             : "续跑参数无效，请使用原运行记录",
         });
-      const run = store.loadRun(id.data);
+      const run = findRun(id.data, ownerId(req) ?? "local");
       if (unsaved?.run.id === id.data) unsaved = undefined;
       if (!run) return res.status(404).json({ error: "运行记录不存在" });
       const { attempt, review, revision } = input.data;
@@ -428,7 +489,9 @@ export function createApp(env: NodeJS.ProcessEnv = process.env) {
           return res.status(409).json({ error: "只能调整本次失败的模型节点" });
         if (override.disableThinking) {
           const model = failed.modelId
-            ? store.models.all().find((p) => p.id === failed.modelId)?.model
+            ? store.models
+                .all(run.ownerId ?? ownerId())
+                .find((p) => p.id === failed.modelId)?.model
             : env.OPENAI_MODEL;
           if (!supportsThinkingSwitch(model))
             return res
@@ -490,7 +553,7 @@ export function createApp(env: NodeJS.ProcessEnv = process.env) {
       }
       if (defaultModeChanged(run, mode))
         return res.status(409).json({ error: "请恢复原运行模式后续跑" });
-      if (missingProfile(run.flow, run.events))
+      if (missingProfile(run.flow, run.events, ownerId(req)))
         return res.status(409).json(missing);
       const repository = review && indexSources(review.files);
       const files = run.checkpoint.files;
@@ -620,7 +683,11 @@ export function createApp(env: NodeJS.ProcessEnv = process.env) {
           let agent = agents.get(key);
           if (!agent) {
             const config = step.modelId
-              ? store.models.resolveModel(step.modelId, env)
+              ? store.models.resolveModel(
+                  step.modelId,
+                  env,
+                  run.ownerId ?? ownerId(),
+                )
               : env;
             if (!config)
               throw new ExecutionFailure("execution_failed", step.id);

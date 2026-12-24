@@ -1,0 +1,162 @@
+import assert from "node:assert/strict";
+import { createServer } from "node:http";
+import { mkdtempSync, rmSync } from "node:fs";
+import { join } from "node:path";
+import { tmpdir } from "node:os";
+import { test } from "node:test";
+import { createApp } from "./app.ts";
+import { example } from "../shared/flow.ts";
+import { listenForTest, stopHttpServer } from "../scripts/test-server.ts";
+
+test("P3.2 login protects API data and records run ownership", async (t) => {
+  const dataDir = mkdtempSync(join(tmpdir(), "devflow-auth-"));
+  const { app, close } = createApp({
+    DEVFLOW_DATA_DIR: dataDir,
+    DEVFLOW_AUTH_REQUIRED: "1",
+    DEVFLOW_AUTH_USER: "alice",
+    DEVFLOW_AUTH_PASSWORD: "correct-password",
+  });
+  const server = createServer(app);
+  const url = await listenForTest(server);
+  t.after(async () => {
+    await stopHttpServer(server);
+    close();
+    rmSync(dataDir, { recursive: true, force: true });
+  });
+  const json = { "Content-Type": "application/json" };
+  const unauthenticated = await fetch(url + "/api/flow");
+  assert.equal(unauthenticated.status, 401);
+  assert.equal((await fetch(url + "/api/health")).status, 200);
+  const bad = await fetch(url + "/api/auth/login", {
+    method: "POST",
+    headers: json,
+    body: JSON.stringify({ username: "alice", password: "wrong" }),
+  });
+  assert.equal(bad.status, 401);
+  const loggedIn = await fetch(url + "/api/auth/login", {
+    method: "POST",
+    headers: json,
+    body: JSON.stringify({ username: "alice", password: "correct-password" }),
+  });
+  assert.equal(loggedIn.status, 200);
+  const cookie = loggedIn.headers.get("set-cookie");
+  assert.match(cookie ?? "", /^devflow_session=/);
+  const headers = { ...json, Cookie: cookie!.split(";", 1)[0] };
+  assert.equal((await fetch(url + "/api/flow", { headers })).status, 200);
+  const run = await fetch(url + "/api/runs", {
+    method: "POST",
+    headers,
+    body: JSON.stringify({
+      task: "auth smoke",
+      steps: [example.steps[0]],
+      links: [],
+    }),
+  });
+  assert.equal(run.status, 200);
+  await run.text();
+  const history = await fetch(url + "/api/runs", { headers });
+  assert.equal(history.status, 200);
+  const records = await history.json();
+  assert.equal(records.length, 1);
+  assert.equal(records[0].ownerId, "alice");
+  const me = await fetch(url + "/api/auth/me", { headers });
+  assert.deepEqual(await me.json(), {
+    authenticated: true,
+    user: { id: "alice", name: "alice" },
+  });
+  const loggedOut = await fetch(url + "/api/auth/logout", {
+    method: "POST",
+    headers,
+    body: "{}",
+  });
+  assert.equal(loggedOut.status, 200);
+  assert.equal((await fetch(url + "/api/flow", { headers })).status, 401);
+});
+
+test("P3.2 isolates model profiles and drafts between configured users", async (t) => {
+  const dataDir = mkdtempSync(join(tmpdir(), "devflow-auth-partition-"));
+  const { app, close } = createApp({
+    DEVFLOW_DATA_DIR: dataDir,
+    DEVFLOW_AUTH_REQUIRED: "1",
+    DEVFLOW_AUTH_USER: "alice",
+    DEVFLOW_AUTH_PASSWORD: "partition-password",
+    DEVFLOW_AUTH_USERS: JSON.stringify({ bob: "bob-password" }),
+  });
+  const server = createServer(app);
+  const url = await listenForTest(server);
+  t.after(async () => {
+    await stopHttpServer(server);
+    close();
+    rmSync(dataDir, { recursive: true, force: true });
+  });
+  async function login(user: string, password: string) {
+    const response = await fetch(url + "/api/auth/login", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ username: user, password }),
+    });
+    assert.equal(response.status, 200);
+    return {
+      "Content-Type": "application/json",
+      Cookie: response.headers.get("set-cookie")!.split(";", 1)[0],
+    };
+  }
+  const alice = { headers: await login("alice", "partition-password") };
+  const bob = { headers: await login("bob", "bob-password") };
+  const model = await fetch(url + "/api/models", {
+    method: "POST",
+    headers: alice.headers,
+    body: JSON.stringify({
+      name: "Alice QW",
+      model: "qw-test",
+      baseUrl: "https://api.example.com/v1",
+      apiKey: "partition-test-secret",
+    }),
+  });
+  const modelBody = await model.text();
+  assert.equal(model.status, 201, modelBody);
+  const saved = await fetch(url + "/api/flow", {
+    method: "PUT",
+    headers: alice.headers,
+    body: JSON.stringify({
+      task: "Alice private draft",
+      steps: [example.steps[0]],
+      links: [],
+    }),
+  });
+  const savedBody = await saved.text();
+  assert.equal(saved.status, 200, savedBody);
+  const bobModel = await fetch(url + "/api/models", {
+    method: "POST",
+    headers: bob.headers,
+    body: JSON.stringify({
+      name: "Bob QW",
+      model: "qw-test",
+      baseUrl: "https://api.example.com/v1",
+      apiKey: "partition-test-secret-bob",
+    }),
+  });
+  assert.equal(bobModel.status, 201, await bobModel.text());
+  const bobSaved = await fetch(url + "/api/flow", {
+    method: "PUT",
+    headers: bob.headers,
+    body: JSON.stringify({
+      task: "Bob private draft",
+      steps: [example.steps[0]],
+      links: [],
+    }),
+  });
+  assert.equal(bobSaved.status, 200, await bobSaved.text());
+  const aliceModels = await fetch(url + "/api/models", {
+    headers: alice.headers,
+  });
+  const bobModels = await fetch(url + "/api/models", { headers: bob.headers });
+  assert.equal((await aliceModels.json()).models.length, 1);
+  assert.equal((await bobModels.json()).models.length, 1);
+  const aliceDraft = await fetch(url + "/api/flow", {
+    headers: alice.headers,
+  });
+  assert.equal((await aliceDraft.json()).flow.task, "Alice private draft");
+  const bobDraft = await fetch(url + "/api/flow", { headers: bob.headers });
+  assert.equal((await bobDraft.json()).flow.task, "Bob private draft");
+});

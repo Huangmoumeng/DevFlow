@@ -505,7 +505,7 @@ npm run bench:matrix -- --budget 0.2,0.6,2 --case all --repeat 1 --verify
 
 [评测中心验收清单](docs/p2.6-acceptance.md) · [P2.7 CI 回归验收清单](docs/p2.7-acceptance.md) · [P2.8 人工抽检验收清单](docs/p2.8-acceptance.md) · 启动服务后可从顶部“评测中心”只读查看外部数据目录中的实验摘要、矩阵、对照报告并下载 CSV。
 
-[P3.1 服务健康与生产启动验收清单](docs/p3.1-acceptance.md) · `GET /api/health` 可用于本地启动和编译产物的就绪检查。
+[P2.5 QW 思考强度 live 对照](docs/p2.5-live-thinking.md) · [P3.1 服务健康与生产启动验收清单](docs/p3.1-acceptance.md) · [P3.2 登录与 Run 归属验收清单](docs/p3.2-acceptance.md) · `GET /api/health` 可用于本地启动和编译产物的就绪检查。
 
 [QW 留出集 live 矩阵实测](docs/benchmark-live-holdout.md) · 仅 1 个留出需求、每档 1 次，不能代表普遍模型质量。
 

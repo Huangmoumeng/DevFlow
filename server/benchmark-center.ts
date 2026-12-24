@@ -1,9 +1,4 @@
-import {
-  existsSync,
-  readdirSync,
-  readFileSync,
-  statSync,
-} from "node:fs";
+import { existsSync, readdirSync, readFileSync, statSync } from "node:fs";
 import { join, resolve } from "node:path";
 import { homedir } from "node:os";
 import type {
@@ -108,35 +103,40 @@ function readRows(path: string) {
 }
 
 export function benchmarkDataDir(env: NodeJS.ProcessEnv = process.env) {
-  if (env.DEVFLOW_DATA_DIR?.trim())
-    return resolve(env.DEVFLOW_DATA_DIR.trim());
+  if (env.DEVFLOW_DATA_DIR?.trim()) return resolve(env.DEVFLOW_DATA_DIR.trim());
   return resolve(
     join(
-      env.LOCALAPPDATA || env.XDG_DATA_HOME || join(homedir(), ".local", "share"),
+      env.LOCALAPPDATA ||
+        env.XDG_DATA_HOME ||
+        join(homedir(), ".local", "share"),
       "DevFlow",
       "data",
     ),
   );
 }
 
-export function createBenchmarkCenter(dataDir: string) {
+export function createBenchmarkCenter(dataDir: string, ownerId?: string) {
   const base = resolve(dataDir);
   const root = join(base, "benchmarks");
   const matrixRoot = join(base, "matrices");
   const comparisonRoot = join(base, "comparisons");
+  const ownedByCurrentUser = (value: Json | undefined) =>
+    !ownerId || !value?.ownerId || value.ownerId === ownerId;
 
   function list(): BenchmarkCenter {
     const experiments = folders(root)
       .flatMap((id) => {
         const config = jsonFile(join(root, id, "config.json"));
         const summary = jsonFile(join(root, id, "summary.json"));
-        return config && summary ? [item("benchmark", id, config, summary)] : [];
+        return config && summary && ownedByCurrentUser(config)
+          ? [item("benchmark", id, config, summary)]
+          : [];
       })
       .sort((a, b) => b.created.localeCompare(a.created));
     const matrices = folders(matrixRoot)
       .flatMap((id) => {
         const matrix = jsonFile(join(matrixRoot, id, "matrix.json"));
-        if (!matrix) return [];
+        if (!matrix || !ownedByCurrentUser(matrix)) return [];
         const rows = Array.isArray(matrix.results) ? matrix.results : [];
         const first = rows[0] && typeof rows[0] === "object" ? rows[0] : {};
         const summary = {
@@ -155,8 +155,10 @@ export function createBenchmarkCenter(dataDir: string) {
       .sort((a, b) => b.created.localeCompare(a.created));
     const comparisons = folders(comparisonRoot)
       .flatMap((id) => {
-        const comparison = jsonFile(join(comparisonRoot, id, "comparison.json"));
-        if (!comparison) return [];
+        const comparison = jsonFile(
+          join(comparisonRoot, id, "comparison.json"),
+        );
+        if (!comparison || !ownedByCurrentUser(comparison)) return [];
         const rows = Array.isArray(comparison.rows) ? comparison.rows : [];
         const first = rows[0] && typeof rows[0] === "object" ? rows[0] : {};
         const summary = {
@@ -193,11 +195,18 @@ export function createBenchmarkCenter(dataDir: string) {
     };
   }
 
-  function detail(kind: BenchmarkKind, rawId: string): BenchmarkDetail | undefined {
+  function detail(
+    kind: BenchmarkKind,
+    rawId: string,
+  ): BenchmarkDetail | undefined {
     const id = safeId(rawId);
     if (!id) return undefined;
     const folder = join(
-      kind === "benchmark" ? root : kind === "matrix" ? matrixRoot : comparisonRoot,
+      kind === "benchmark"
+        ? root
+        : kind === "matrix"
+          ? matrixRoot
+          : comparisonRoot,
       id,
     );
     if (!existsSync(folder)) return undefined;
@@ -207,6 +216,8 @@ export function createBenchmarkCenter(dataDir: string) {
     if (!primary) return undefined;
     const config =
       kind === "benchmark" ? jsonFile(join(folder, "config.json")) : undefined;
+    const ownerRecord = config ?? primary;
+    if (!ownedByCurrentUser(ownerRecord)) return undefined;
     const safeConfig = config
       ? {
           version: config.version,
@@ -216,7 +227,11 @@ export function createBenchmarkCenter(dataDir: string) {
           model: config.model,
           repeat: config.repeat,
           cases: Array.isArray(config.cases)
-            ? config.cases.map((c) => ({ id: c.id, name: c.name, holdout: c.holdout }))
+            ? config.cases.map((c) => ({
+                id: c.id,
+                name: c.name,
+                holdout: c.holdout,
+              }))
             : [],
           budgets: config.budgets,
           environment: config.environment
@@ -238,8 +253,12 @@ export function createBenchmarkCenter(dataDir: string) {
       ...(kind === "benchmark"
         ? { records: readRows(join(folder, "results.jsonl")) }
         : {}),
-      reportMarkdown: textFile(join(folder, kind === "benchmark" ? "report.md" : "report.md")),
-      reportCsv: textFile(join(folder, kind === "benchmark" ? "report.csv" : "report.csv")),
+      reportMarkdown: textFile(
+        join(folder, kind === "benchmark" ? "report.md" : "report.md"),
+      ),
+      reportCsv: textFile(
+        join(folder, kind === "benchmark" ? "report.csv" : "report.csv"),
+      ),
     };
   }
 

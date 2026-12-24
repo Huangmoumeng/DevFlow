@@ -27,7 +27,12 @@ test("P2.6 read-only center lists and opens benchmark artifacts without secrets"
       cases: [{ id: "B01", name: "账本", holdout: false }],
       budgets: [{ at: "2027-01-01T00:00:00.000Z", limit: 1 }],
       OPENAI_API_KEY: "must-not-leak",
-      environment: { commit: "abc", node: "v24", platform: "win32", sourceHash: "hash" },
+      environment: {
+        commit: "abc",
+        node: "v24",
+        platform: "win32",
+        sourceHash: "hash",
+      },
     }),
   );
   writeFileSync(
@@ -43,23 +48,44 @@ test("P2.6 read-only center lists and opens benchmark artifacts without secrets"
       updated: "2027-01-01T00:00:01.000Z",
     }),
   );
-  writeFileSync(join(folder, "results.jsonl"), JSON.stringify({ caseId: "B01", status: "completed" }) + "\n");
+  writeFileSync(
+    join(folder, "results.jsonl"),
+    JSON.stringify({ caseId: "B01", status: "completed" }) + "\n",
+  );
   writeFileSync(join(folder, "report.md"), "# stub report\n");
   writeFileSync(join(folder, "report.csv"), "caseId\nB01\n");
   mkdirSync(join(dataDir, "matrices", matrixId), { recursive: true });
   writeFileSync(
     join(dataDir, "matrices", matrixId, "matrix.json"),
-    JSON.stringify({ created: "2027-01-02T00:00:00.000Z", mode: "stub", model: "stub-v2", results: [] }),
+    JSON.stringify({
+      created: "2027-01-02T00:00:00.000Z",
+      mode: "stub",
+      model: "stub-v2",
+      results: [],
+    }),
   );
   writeFileSync(join(dataDir, "matrices", matrixId, "report.md"), "# matrix\n");
-  writeFileSync(join(dataDir, "matrices", matrixId, "report.csv"), "budgetCny\n");
+  writeFileSync(
+    join(dataDir, "matrices", matrixId, "report.csv"),
+    "budgetCny\n",
+  );
   mkdirSync(join(dataDir, "comparisons", comparisonId), { recursive: true });
   writeFileSync(
     join(dataDir, "comparisons", comparisonId, "comparison.json"),
-    JSON.stringify({ created: "2027-01-03T00:00:00.000Z", mode: "stub", rows: [] }),
+    JSON.stringify({
+      created: "2027-01-03T00:00:00.000Z",
+      mode: "stub",
+      rows: [],
+    }),
   );
-  writeFileSync(join(dataDir, "comparisons", comparisonId, "report.md"), "# comparison\n");
-  writeFileSync(join(dataDir, "comparisons", comparisonId, "report.csv"), "axis\n");
+  writeFileSync(
+    join(dataDir, "comparisons", comparisonId, "report.md"),
+    "# comparison\n",
+  );
+  writeFileSync(
+    join(dataDir, "comparisons", comparisonId, "report.csv"),
+    "axis\n",
+  );
 
   const { app, close } = createApp({ DEVFLOW_DATA_DIR: dataDir });
   const server = createServer(app);
@@ -91,7 +117,71 @@ test("P2.6 read-only center lists and opens benchmark artifacts without secrets"
     url + "/api/benchmarks/comparison/" + comparisonId,
   );
   assert.equal(comparisonDetail.status, 200);
-  assert.equal((await comparisonDetail.json()).reportMarkdown, "# comparison\n");
-  assert.equal((await fetch(url + "/api/benchmarks/benchmark/not-an-id")).status, 404);
-  assert.equal((await fetch(url + "/api/benchmarks/unknown/" + id)).status, 400);
+  assert.equal(
+    (await comparisonDetail.json()).reportMarkdown,
+    "# comparison\n",
+  );
+  assert.equal(
+    (await fetch(url + "/api/benchmarks/benchmark/not-an-id")).status,
+    404,
+  );
+  assert.equal(
+    (await fetch(url + "/api/benchmarks/unknown/" + id)).status,
+    400,
+  );
+});
+
+test("P3.2 benchmark center filters artifacts by authenticated owner", async (t) => {
+  const dataDir = mkdtempSync(join(tmpdir(), "devflow-center-auth-"));
+  function artifact(ownerId: string) {
+    const id = randomUUID();
+    const folder = join(dataDir, "benchmarks", id);
+    mkdirSync(folder, { recursive: true });
+    writeFileSync(
+      join(folder, "config.json"),
+      JSON.stringify({
+        version: 1,
+        experimentId: id,
+        ownerId,
+        created: "2027-01-01T00:00:00.000Z",
+        mode: "stub",
+        model: "stub-v2",
+        cases: [],
+      }),
+    );
+    writeFileSync(
+      join(folder, "summary.json"),
+      JSON.stringify({ planned: 0, completed: 0, updated: "2027-01-01" }),
+    );
+    writeFileSync(join(folder, "report.md"), "# owner " + ownerId);
+    return id;
+  }
+  const aliceId = artifact("alice");
+  artifact("bob");
+  const { app, close } = createApp({
+    DEVFLOW_DATA_DIR: dataDir,
+    DEVFLOW_AUTH_REQUIRED: "1",
+    DEVFLOW_AUTH_USER: "alice",
+    DEVFLOW_AUTH_PASSWORD: "center-password",
+  });
+  const server = createServer(app);
+  const url = await listenForTest(server);
+  t.after(async () => {
+    await stopHttpServer(server);
+    close();
+    rmSync(dataDir, { recursive: true, force: true });
+  });
+  const login = await fetch(url + "/api/auth/login", {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ username: "alice", password: "center-password" }),
+  });
+  const headers = { Cookie: login.headers.get("set-cookie")!.split(";", 1)[0] };
+  const list = await fetch(url + "/api/benchmarks", { headers });
+  assert.equal(list.status, 200);
+  const body = await list.json();
+  assert.deepEqual(
+    body.experiments.map((item: { id: string }) => item.id),
+    [aliceId],
+  );
 });

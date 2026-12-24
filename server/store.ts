@@ -17,7 +17,6 @@ import {
 const envelope = z.object({ version: z.literal(1), data: z.unknown() });
 function decode(body: unknown) {
   const value = JSON.parse(String(body));
-  // Original records stored the payload directly. Never guess at a newer version.
   return value && typeof value === "object" && "version" in value
     ? envelope.parse(value).data
     : value;
@@ -28,8 +27,6 @@ function encode(data: Flow | Run) {
 
 export function openStore(folder: string) {
   mkdirSync(folder, { recursive: true });
-  // A second process must not mistake live checkpoints for a crashed run.
-  // SQLite releases this separate file lock even after a hard process exit.
   const owner = new DatabaseSync(join(folder, "devflow.lock.sqlite"));
   let db: DatabaseSync | undefined;
   function close() {
@@ -39,7 +36,12 @@ export function openStore(folder: string) {
   try {
     owner.exec("BEGIN EXCLUSIVE");
     db = new DatabaseSync(join(folder, "devflow.sqlite"));
-    return { ...prepareStore(db), models: modelStore(db, folder), close };
+    return {
+      ...prepareStore(db),
+      models: modelStore(db, folder),
+      database: db,
+      close,
+    };
   } catch (error) {
     close();
     throw error;
@@ -50,10 +52,8 @@ function prepareStore(db: DatabaseSync) {
   db.exec(
     "CREATE TABLE IF NOT EXISTS docs (id TEXT PRIMARY KEY, body TEXT NOT NULL)",
   );
-  const readDraft = db.prepare("SELECT body FROM docs WHERE id='draft'");
   const save = db.prepare("INSERT OR REPLACE INTO docs VALUES (?,?)");
   const getRun = db.prepare("SELECT body FROM docs WHERE id=?");
-  // Update in place on resume so history cursors keep their original rowid.
   const finish = db.prepare(`INSERT INTO docs(id, body) VALUES (?, ?)
     ON CONFLICT(id) DO UPDATE SET body=excluded.body`);
   db.exec(`CREATE TABLE IF NOT EXISTS checkpoints (
@@ -96,17 +96,16 @@ function prepareStore(db: DatabaseSync) {
     });
     saveRun(run);
   }
-  // One server owns this data directory. Never invoke agents during startup.
   for (const row of db
     .prepare("SELECT run_id FROM checkpoints ORDER BY rowid")
     .all())
     recover(String(row.run_id));
   const cursor = db.prepare("SELECT rowid FROM docs WHERE id=?");
   const first = db.prepare(
-    "SELECT id, body FROM docs WHERE id!='draft' ORDER BY rowid DESC LIMIT ?",
+    "SELECT id, body FROM docs WHERE id!='draft' AND id NOT LIKE 'draft:%' ORDER BY rowid DESC LIMIT ?",
   );
   const older = db.prepare(
-    "SELECT id, body FROM docs WHERE id!='draft' AND rowid < ? ORDER BY rowid DESC LIMIT ?",
+    "SELECT id, body FROM docs WHERE id!='draft' AND id NOT LIKE 'draft:%' AND rowid < ? ORDER BY rowid DESC LIMIT ?",
   );
   function readRun(id: string) {
     const row = getRun.get(id);
@@ -115,15 +114,42 @@ function prepareStore(db: DatabaseSync) {
     if (run.id !== id) throw Error("Invalid stored run id");
     return run;
   }
-  function draft() {
-    const doc = readDraft.get();
+  function draft(ownerId = "local") {
+    const key = ownerId === "local" ? "draft" : "draft:" + ownerId;
+    const doc = db.prepare("SELECT body FROM docs WHERE id=?").get(key);
     return doc ? validFlowSchema.parse(decode(doc.body)) : example;
   }
   return {
+    database: db,
     draft,
-    saveDraft(flow: Flow) {
-      draft(); // Refuse to overwrite corrupt or unsupported data.
-      save.run("draft", encode(flow));
+    migrateDraft(ownerId: string) {
+      const key = "draft:" + ownerId;
+      if (db.prepare("SELECT 1 FROM docs WHERE id=?").get(key)) return;
+      const legacy = db.prepare("SELECT body FROM docs WHERE id='draft'").get();
+      if (legacy) save.run(key, String(legacy.body));
+    },
+    migrateRuns(ownerId: string) {
+      const rows = db
+        .prepare(
+          "SELECT id, body FROM docs WHERE id!='draft' AND id NOT LIKE 'draft:%'",
+        )
+        .all();
+      for (const row of rows) {
+        try {
+          const parsed = runSchema.safeParse(decode(row.body));
+          if (parsed.success && !parsed.data.ownerId)
+            save.run(String(row.id), encode({ ...parsed.data, ownerId }));
+        } catch {
+          // Keep corrupt history for the normal error path.
+        }
+      }
+    },
+    saveDraft(flow: Flow, ownerId = "local") {
+      draft(ownerId);
+      save.run(
+        ownerId === "local" ? "draft" : "draft:" + ownerId,
+        encode(flow),
+      );
     },
     checkpoint(run: Run) {
       if (run.checkpoint) run.checkpoint.index = checkpointIndex(run);
@@ -136,7 +162,6 @@ function prepareStore(db: DatabaseSync) {
     saveRun,
     readRun,
     loadRun(id: string) {
-      // A previous final history write may have failed after committing nodes.
       recover(id);
       return readRun(id);
     },

@@ -11,7 +11,13 @@ import { join, relative, isAbsolute, sep } from "node:path";
 import { root } from "../server/config.ts";
 import { summarizeMetrics, type NodeMetric } from "../shared/metrics.ts";
 import type { RunEvent } from "../shared/flow.ts";
-import { BenchError, type Case, type Variant, baseline, provenance } from "./suite.ts";
+import {
+  BenchError,
+  type Case,
+  type Variant,
+  baseline,
+  provenance,
+} from "./suite.ts";
 import { summarize, markdown, csv, type Business } from "./scoring.ts";
 
 export type Mode = "stub" | "live";
@@ -19,6 +25,7 @@ export type Config = {
   version: 1;
   experimentId: string;
   created: string;
+  ownerId?: string;
   mode: Mode;
   model: string;
   profileHash?: string;

@@ -17,9 +17,11 @@ export type CompareOptions = Omit<
   Options,
   "budget" | "resume" | "variant" | "mode"
 > & {
-  mode?: "stub";
+  mode?: Options["mode"];
   axis?: string;
   budgets?: number[];
+  budget?: number;
+  efforts?: Variant["effort"][];
   compareId?: string;
 };
 export type CompareRow = {
@@ -56,7 +58,21 @@ function positiveBudgets(values: number[]) {
   return [...values].sort((a, b) => a - b);
 }
 
-function specs(axis: CompareAxis, budgets: number[]): VariantSpec[] {
+function efforts(values?: Variant["effort"][]) {
+  const selected = values ?? ["low", "high", "max"];
+  if (!selected.length || new Set(selected).size !== selected.length)
+    throw new BenchError("思考强度不能重复或为空");
+  if (selected.some((value) => !["low", "high", "max"].includes(value)))
+    throw new BenchError("思考强度必须是 low、high 或 max");
+  return selected;
+}
+
+function specs(
+  axis: CompareAxis,
+  budgets: number[],
+  selectedEfforts: Variant["effort"][],
+  runBudget: number,
+): VariantSpec[] {
   const budgetSpecs = budgets.map((budget) => ({
     axis: "budget" as const,
     id: "budget-" + String(budget).replaceAll(".", "_"),
@@ -68,7 +84,7 @@ function specs(axis: CompareAxis, budgets: number[]): VariantSpec[] {
     axis: "thinking",
     id: "thinking-" + effort,
     label: "思考 " + effort,
-    budget: 1,
+    budget: runBudget,
     variant: { effort, rework: "targeted", fixture: "clean" },
   });
   const rework = (kind: Variant["rework"]): VariantSpec => ({
@@ -79,13 +95,12 @@ function specs(axis: CompareAxis, budgets: number[]): VariantSpec[] {
     variant: { effort: "low", rework: kind, fixture: "frontend-error" },
   });
   if (axis === "budget") return budgetSpecs;
-  if (axis === "thinking")
-    return (["low", "high", "max"] as const).map(thinking);
+  if (axis === "thinking") return selectedEfforts.map(thinking);
   if (axis === "rework")
     return (["none", "full", "targeted"] as const).map(rework);
   return [
     ...budgetSpecs,
-    ...(["low", "high", "max"] as const).map(thinking),
+    ...selectedEfforts.map(thinking),
     ...(["none", "full", "targeted"] as const).map(rework),
   ];
 }
@@ -101,22 +116,24 @@ function rowFor(
   summary: Trial,
   dataDir: string,
 ): CompareRow {
-  const line = readFileSync(
+  const lines = readFileSync(
     join(dataDir, "benchmarks", summary.experimentId, "results.jsonl"),
     "utf8",
   )
     .trim()
     .split(/\r?\n/)
     .filter(Boolean)
-    .map((value) => JSON.parse(value))[0] as {
+    .map((value) => JSON.parse(value)) as {
     nodes?: { nodeId: string; round?: number; requests: number }[];
-  };
+  }[];
   const nodeRequests: Record<string, number> = {};
   const rerun = new Set<string>();
-  for (const node of line.nodes ?? []) {
-    nodeRequests[node.nodeId] =
-      (nodeRequests[node.nodeId] ?? 0) + node.requests;
-    if ((node.round ?? 1) > 1) rerun.add(node.nodeId);
+  for (const line of lines) {
+    for (const node of line.nodes ?? []) {
+      nodeRequests[node.nodeId] =
+        (nodeRequests[node.nodeId] ?? 0) + node.requests;
+      if ((node.round ?? 1) > 1) rerun.add(node.nodeId);
+    }
   }
   return {
     axis: spec.axis,
@@ -145,13 +162,19 @@ function rowFor(
   };
 }
 
-export function comparisonMarkdown(rows: CompareRow[], id: string) {
+export function comparisonMarkdown(
+  rows: CompareRow[],
+  id: string,
+  meta: { mode: Options["mode"]; model?: string },
+) {
   const lines = [
     "# DevFlow P2.5 对照实验",
     "",
-    `对照 ${id} · stub · 每个方案独立实验`,
+    `对照 ${id} · ${meta.mode} · 模型 ${meta.model ?? "未记录"} · 每个方案独立实验`,
     "",
-    "stub 只验证变量是否传递、预算边界和返工路径。思考强度不会在 stub 中产生推理质量差异，业务结果不能外推到真实模型。",
+    meta.mode === "stub"
+      ? "stub 只验证变量是否传递、预算边界和返工路径。思考强度不会在 stub 中产生推理质量差异，业务结果不能外推到真实模型。"
+      : "真实模型每个思考强度独立运行，费用和 Token 取自本次实验记录。样本量较小，只用于本次配置的对照。",
     "",
     "| 轴 | 方案 | 预算 | 思考 | 返工 | 完成 / 计划 | 通过率 | 可运行率 | 请求 | Token | 估算费用 | P95（ms） | 重做节点 |",
     "| --- | --- | ---: | --- | --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | --- |",
@@ -169,19 +192,37 @@ export function comparisonMarkdown(rows: CompareRow[], id: string) {
 }
 
 export async function compare(options: CompareOptions) {
-  if ((options.mode ?? "stub") !== "stub")
-    throw new BenchError("P2.5 当前只允许 stub 对照，真实模型留到后续实验");
+  const mode = options.mode ?? "stub";
   const axis = (options.axis ?? "all") as CompareAxis;
   if (!["all", "budget", "thinking", "rework"].includes(axis))
     throw new BenchError("对照轴必须是 all、budget、thinking 或 rework");
+  if (mode === "live" && axis !== "thinking")
+    throw new BenchError(
+      "live 对照当前只支持 thinking 轴，避免注入故障或混合预算变量",
+    );
+  if (mode === "live" && !options.model)
+    throw new BenchError("live 对照必须指定 --model");
+  if (mode === "live" && !options.verify)
+    throw new BenchError("live 思考强度对照必须启用 --verify");
   const budgets = positiveBudgets(options.budgets ?? [0.00001, 1]);
+  if (
+    options.budget !== undefined &&
+    (!Number.isFinite(options.budget) || options.budget <= 0)
+  )
+    throw new BenchError("对照总预算必须是正数");
+  const selectedEfforts = efforts(options.efforts);
   const dataDir = resolve(options.dataDir ?? defaultDir());
   const id = options.compareId ?? randomUUID();
   const rows: CompareRow[] = [];
-  for (const spec of specs(axis, budgets)) {
+  for (const spec of specs(
+    axis,
+    budgets,
+    selectedEfforts,
+    options.budget ?? 1,
+  )) {
     const summary = await benchmark({
       ...options,
-      mode: "stub",
+      mode,
       budget: spec.budget,
       variant: spec.variant,
       selection: options.selection ?? "B01",
@@ -229,10 +270,23 @@ export async function compare(options: CompareOptions) {
     ),
     "",
   ].join("\n");
-  const markdown = comparisonMarkdown(rows, id);
+  const markdown = comparisonMarkdown(rows, id, {
+    mode,
+    model: options.model,
+  });
   writeFileSync(
     join(folder, "comparison.json"),
-    JSON.stringify({ id, mode: "stub", rows }, null, 2) + "\n",
+    JSON.stringify(
+      {
+        id,
+        mode,
+        model: options.model,
+        ownerId: process.env.DEVFLOW_AUTH_USER?.trim() || "local",
+        rows,
+      },
+      null,
+      2,
+    ) + "\n",
     { mode: 0o600 },
   );
   writeFileSync(join(folder, "comparison.csv"), csv, { mode: 0o600 });

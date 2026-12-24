@@ -373,6 +373,7 @@ export const progressSchema = z
   .object({
     id: z.uuid(),
     created: z.number().int().nonnegative(),
+    ownerId: z.string().trim().min(1).max(128).optional(),
     flow: validFlowSchema,
     mode,
     defaultMode: mode.optional(),

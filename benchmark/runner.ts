@@ -112,7 +112,9 @@ function stub(item: Case, reserve: Reserve, variant?: Variant): Agent {
         ? JSON.stringify({
             passed: !reject,
             feedback: reject ? "修复前端 TS2322" : "仅验证评测流程",
-            targets: reject ? [item.flow.steps.find(s=>s.role==="web")!.id] : [],
+            targets: reject
+              ? [item.flow.steps.find((s) => s.role === "web")!.id]
+              : [],
           })
         : step.format === "files"
           ? JSON.stringify({
@@ -371,9 +373,14 @@ export async function benchmark(o: Options) {
   const fresh = o.resume ? undefined : suite(o.selection, o.verify, preset);
   const environment = provenance();
   const model = profile(o.mode, dir, o.model);
-  if (variant && o.mode === "live" &&
-      (variant.fixture !== "clean" || !supportsThinkingSwitch(model.model)))
-    throw new BenchError("live 对照要求支持思考强度的模型，且禁止注入 stub 故障");
+  if (
+    variant &&
+    o.mode === "live" &&
+    (variant.fixture !== "clean" || !supportsThinkingSwitch(model.model))
+  )
+    throw new BenchError(
+      "live 对照要求支持思考强度的模型，且禁止注入 stub 故障",
+    );
   const store = openExperiment(join(dir, "benchmarks"), id, !o.resume);
   try {
     if (fresh)
@@ -384,9 +391,10 @@ export async function benchmark(o: Options) {
         model: model.model,
         profileHash: model.profileHash,
         created: now(),
+        ownerId: process.env.DEVFLOW_AUTH_USER?.trim() || "local",
         environment,
         preset,
-        ...(variant && {variant, variantHash: hash({baseline, variant})}),
+        ...(variant && { variant, variantHash: hash({ baseline, variant }) }),
         cases: fresh,
         repeat: o.repeat ?? 1,
         budgets: [{ at: now(), limit: o.budget ?? 5 }],
@@ -411,7 +419,8 @@ export async function benchmark(o: Options) {
       if (
         hash(current) !== hash(c.cases) ||
         hash(c.preset) !== hash(expected) ||
-        c.variantHash !== (restored ? hash({baseline, variant: restored}) : undefined) ||
+        c.variantHash !==
+          (restored ? hash({ baseline, variant: restored }) : undefined) ||
         c.environment.sourceHash !== environment.sourceHash ||
         c.environment.lockHash !== environment.lockHash ||
         c.environment.node !== environment.node
