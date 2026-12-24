@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import { test } from "node:test";
 import { listenOptions } from "./config.ts";
 
-test("listen options default to loopback and reject remote binds and invalid ports", () => {
+test("listen options keep loopback defaults, allow container binds and reject invalid ports", () => {
   assert.deepEqual(listenOptions({}), {
     host: "127.0.0.1",
     hostname: "127.0.0.1",
@@ -14,8 +14,9 @@ test("listen options default to loopback and reject remote binds and invalid por
     port: 8100,
   });
   assert.equal(listenOptions({ HOST: "localhost", PORT: "0" }).port, 0);
-  for (const HOST of ["0.0.0.0", "::", "example.org"])
-    assert.throws(() => listenOptions({ HOST }), /HOST/);
+  assert.equal(listenOptions({ HOST: "0.0.0.0" }).hostname, "0.0.0.0");
+  assert.equal(listenOptions({ HOST: "::" }).hostname, "[::]");
+  assert.throws(() => listenOptions({ HOST: "example.org" }), /HOST/);
   for (const PORT of ["-1", "abc", "2.5", "65536"])
     assert.throws(() => listenOptions({ PORT }), /PORT/);
 });

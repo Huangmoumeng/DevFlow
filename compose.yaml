@@ -1,0 +1,24 @@
+services:
+  devflow:
+    build:
+      context: .
+      dockerfile: Dockerfile
+    restart: unless-stopped
+    ports:
+      - "${DEVFLOW_BIND:-127.0.0.1}:${DEVFLOW_PORT:-4721}:4721"
+    environment:
+      HOST: 0.0.0.0
+      PORT: 4721
+      DEVFLOW_DATA_DIR: /var/lib/devflow
+      OPENAI_API_KEY: ${OPENAI_API_KEY:-}
+      OPENAI_MODEL: ${OPENAI_MODEL:-gpt-4.1-mini}
+      OPENAI_BASE_URL: ${OPENAI_BASE_URL:-}
+      DEVFLOW_AUTH_REQUIRED: ${DEVFLOW_AUTH_REQUIRED:-0}
+      DEVFLOW_AUTH_USER: ${DEVFLOW_AUTH_USER:-}
+      DEVFLOW_AUTH_PASSWORD: ${DEVFLOW_AUTH_PASSWORD:-}
+      DEVFLOW_AUTH_USERS: ${DEVFLOW_AUTH_USERS:-}
+    volumes:
+      - devflow-data:/var/lib/devflow
+
+volumes:
+  devflow-data:

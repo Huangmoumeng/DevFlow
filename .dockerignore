@@ -1,0 +1,12 @@
+.git
+.github
+.data
+dist
+node_modules
+.env
+.env.*
+!.env.example
+*.sqlite*
+*.log
+study
+coverage

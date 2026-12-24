@@ -480,9 +480,21 @@ npm start
 
 也可以从任意目录执行 `node /path/to/DevFlow/dist/server/index.js`。服务以项目根目录（`dist` 的父目录）定位 `.env`、默认数据目录和网页。环境变量优先于根目录的 `.env`。
 
+### Docker 部署
+
+仓库提供 `Dockerfile` 和 `compose.yaml`。Compose 使用 Node.js 24 生产镜像，并把 SQLite、草稿、检查点、历史和模型加密文件放在命名卷 `devflow-data` 中。默认只绑定宿主机回环地址，避免未配置登录时直接暴露到局域网。
+
+```sh
+docker compose build
+docker compose up -d
+curl http://127.0.0.1:4721/api/health
+```
+
+需要模型时，在宿主机环境中设置 `OPENAI_API_KEY` 后再执行 `docker compose up -d`。对外访问前设置 `DEVFLOW_AUTH_REQUIRED=1`、`DEVFLOW_AUTH_USER` 和 `DEVFLOW_AUTH_PASSWORD`。`docker compose down` 会保留数据卷，删除卷前先备份。完整清单见 [P3.3 Docker 与 SQLite 验收清单](docs/p3.3-acceptance.md)。
+
 | 变量 | 默认值 | 说明 |
 | --- | --- | --- |
-| `HOST` | `127.0.0.1` | 仅允许 `127.0.0.1`、`localhost`、`::1`，保持本地单用户边界。 |
+| `HOST` | `127.0.0.1` | 本地默认使用回环地址。容器可使用 `0.0.0.0` 或 `::` 监听容器网络，Compose 默认仍只映射到宿主机回环地址。 |
 | `PORT` | `4721` | 开发代理使用 1–65535 的固定端口。独立启动可设为 0 由系统分配，实际地址见启动日志。 |
 | `DEVFLOW_DATA_DIR` | `.data` | 推荐设置为工作区外的绝对路径。相对路径从项目根目录解析，数据目录须位于静态目录之外。 |
 | `OPENAI_TIMEOUT_MS` | `120000` | 单次模型调用默认时限，单位为毫秒，允许 1–1800000。工作流可单独覆盖。 |
