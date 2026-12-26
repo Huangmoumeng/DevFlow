@@ -40,6 +40,8 @@ jobs:
       - run: npm ci
       - run: npm run build
       - run: npm run smoke
+      - name: Check login, checkpoint recovery and account isolation with local stubs
+        run: npm run test:release
 
   sandbox:
     runs-on: ubuntu-latest

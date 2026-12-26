@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { test, type TestContext } from "node:test";
 import { example, type RunEvent, type RunStreamEvent } from "../shared/flow.ts";
-import { runFlow } from "../web/api.ts";
+import { resumeFlow, runFlow, watchRun } from "../web/api.ts";
 
 const finish = { type: "finish" } as const;
 const saved = {
@@ -9,19 +9,19 @@ const saved = {
   runId: "f47ac10b-58cc-4372-a567-0e02b2c3d479",
 } as const;
 
-function frame(event: RunStreamEvent, seq: number) {
+function frame(event: RunStreamEvent, seq: number, attempt = 1) {
   return (
     "id: " +
     seq +
     "\ndata: " +
-    JSON.stringify({ ...event, runId: saved.runId, attempt: 1, seq }) +
+    JSON.stringify({ ...event, runId: saved.runId, attempt, seq }) +
     "\n\n"
   );
 }
-function headers(after = 0) {
+function headers(after = 0, attempt = 1) {
   return {
     "X-Run-Id": saved.runId,
-    "X-Run-Attempt": "1",
+    "X-Run-Attempt": String(attempt),
     "X-After-Seq": String(after),
   };
 }
@@ -95,6 +95,56 @@ test("client reconnects with the last contiguous sequence and discards duplicate
   assert.deepEqual(calls, ["POST /api/runs", url + "1", url + "1", url + "3"]);
   assert.deepEqual(seen, [start, done, finish]);
   assert.deepEqual(states, [false, true, false, true, false, true, false]);
+});
+
+test("P4.1 resume recovers a lost saved frame without resubmitting or replaying finish", async (t) => {
+  const calls: string[] = [];
+  const states: string[] = [];
+  t.mock.method(globalThis, "fetch", async (url: string, init: RequestInit) => {
+    calls.push((init.method ?? "GET") + " " + url);
+    if (calls.length === 1) {
+      assert.equal(JSON.parse(String(init.body)).attempt, 1);
+      return new Response(frame(finish, 7, 2), { headers: headers(6, 2) });
+    }
+    return new Response(frame(finish, 7, 2) + frame(saved, 8, 2), {
+      headers: headers(7, 2),
+    });
+  });
+  await resumeFlow(
+    saved.runId,
+    1,
+    (event) => states.push(event.type),
+    undefined,
+    {
+      onConnection: (sub, retrying) =>
+        states.push(sub.attempt + (retrying ? ":retry" : ":open")),
+      onTerminal: (stage) => states.push(stage ?? "saved"),
+    },
+  );
+  assert.deepEqual(calls, [
+    "POST /api/runs/" + saved.runId + "/resume",
+    "GET /api/runs/" + saved.runId + "/events?attempt=2&afterSeq=7",
+  ]);
+  assert.deepEqual(states, ["2:open", "finish", "2:retry", "2:open", "saved"]);
+});
+
+test("P4.1 an older attempt cannot acknowledge the current subscription", async (t) => {
+  const events: string[] = [];
+  t.mock.method(
+    globalThis,
+    "fetch",
+    async () =>
+      new Response(frame(finish, 7, 2) + frame(saved, 8, 1), {
+        headers: headers(6, 2),
+      }),
+  );
+  await assert.rejects(
+    watchRun({ runId: saved.runId, attempt: 2 }, (e) => events.push(e.type), {
+      onTerminal: () => events.push("terminal"),
+    }),
+    /无法确认/,
+  );
+  assert.deepEqual(events, ["finish"]);
 });
 
 test("client rejects cross-run acknowledgements even after finish", async (t) => {

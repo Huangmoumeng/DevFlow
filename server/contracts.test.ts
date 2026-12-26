@@ -2,6 +2,8 @@ import assert from "node:assert/strict";
 import { test } from "node:test";
 import {
   connectionIssue,
+  currentEvents,
+  declined,
   example,
   nodeStatus,
   validateGraph,
@@ -52,6 +54,41 @@ test("completed siblings stay done while active and unstarted nodes settle on fa
   events.push({ type: "error", nodeId: "n2", text: "failed" });
   assert.deepEqual(states(true), stopped);
   assert.deepEqual(states(false), stopped);
+});
+
+test("P4.1 resuming keeps committed siblings but drops old failures and pending starts", () => {
+  const events: RunEvent[] = [
+    { type: "done", id: "n1", text: "plan" },
+    { type: "start", id: "n2" },
+    { type: "done", id: "n3", text: "api" },
+    { type: "error", nodeId: "n2", code: "cancelled", text: "cancelled" },
+  ];
+  assert.equal(nodeStatus(currentEvents(events), "n2", false), "interrupted");
+  const replay = currentEvents([...events, { type: "start", id: "n2" }]);
+  assert.deepEqual(replay, [events[0], events[2], { type: "start", id: "n2" }]);
+  assert.deepEqual(
+    example.steps.map((s) => nodeStatus(replay, s.id, true)),
+    ["done", "start", "done", "waiting"],
+  );
+  assert.equal(events.length, 4);
+});
+
+test("P4.1 approval refusal remains visible after finish and downstream nodes stay skipped", () => {
+  const events: RunEvent[] = [{ type: "pause", id: "gate" }];
+  assert.equal(nodeStatus(events, "gate", false), "paused");
+  assert.equal(nodeStatus(events, "next", false), "waiting");
+  events.push(
+    {
+      type: "done",
+      id: "gate",
+      approval: { choice: "reject", comment: "revise", at: 1 },
+    },
+    { type: "finish" },
+  );
+  const visible = currentEvents(events);
+  assert.equal(declined(visible), true);
+  assert.equal(nodeStatus(visible, "gate", false), "declined");
+  assert.equal(nodeStatus(visible, "next", false), "skipped");
 });
 
 test("client rejects invalid draft, mode, history, cursor and save responses", async (t) => {

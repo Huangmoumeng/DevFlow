@@ -39,7 +39,9 @@ try {
   );
   server = child;
   browser = await chromium.launch({
-    channel: process.env.BROWSER_CHANNEL || "msedge",
+    channel:
+      process.env.BROWSER_CHANNEL ||
+      (process.platform === "win32" ? "msedge" : "chrome"),
     headless: true,
   });
   const page = await browser.newPage({
@@ -425,6 +427,13 @@ try {
     const end = text.indexOf("\n\n") + 2;
     await route.fulfill({ response, body: text.slice(0, end + 10) });
   });
+  // Hold replay until the disconnected UI has been checked. No timing assumptions.
+  const replayPattern = "**/api/runs/*/events?attempt=1&afterSeq=1";
+  const unblock = Promise.withResolvers();
+  await page.route(replayPattern, async (route) => {
+    await unblock.promise;
+    await route.continue();
+  });
   const catchUp = page.waitForRequest(
     (req) =>
       req.method() === "GET" &&
@@ -432,7 +441,30 @@ try {
   );
   await page.getByText("运行工作流", { exact: true }).click();
   await catchUp;
+  try {
+    await page
+      .getByRole("status")
+      .filter({ hasText: "连接中断，正在补回进度" })
+      .waitFor();
+    assert.equal(
+      await page.getByText("运行工作流", { exact: true }).count(),
+      0,
+    );
+    assert.ok(
+      await page
+        .getByRole("button", { name: "保存", exact: true })
+        .isDisabled(),
+    );
+    assert.ok(await page.getByRole("button", { name: "取消运行" }).isEnabled());
+  } finally {
+    unblock.resolve();
+  }
   await page.getByText("运行完成 · 结果已存入历史").waitFor();
+  await page.unroute(replayPattern);
+  assert.ok(
+    await page.getByRole("button", { name: "保存", exact: true }).isEnabled(),
+  );
+  assert.equal(await page.getByRole("button", { name: "取消运行" }).count(), 0);
   assert.equal(await page.locator("aside pre").count(), 4);
   assert.equal(submissions, 1);
   await page.unroute("**/api/runs");
@@ -987,11 +1019,9 @@ try {
   await page.getByText("已暂停并保存 · 可在历史中审批").waitFor();
   await page.locator("aside").getByText("通过并继续").click();
   const preview = page.locator("aside .project-export");
-  await preview
-    .locator("summary")
-    .click({
-      timeout: process.env.DEVFLOW_TEST_VERIFY === "1" ? 150000 : 15000,
-    });
+  await preview.locator("summary").click({
+    timeout: process.env.DEVFLOW_TEST_VERIFY === "1" ? 150000 : 15000,
+  });
   await preview.getByRole("button", { name: "frontend/src/App.tsx" }).click();
   assert.match(await preview.locator("pre").innerText(), /ContractTypes/);
   const zipReady = page.waitForEvent("download");

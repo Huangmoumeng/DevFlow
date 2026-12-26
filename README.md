@@ -602,12 +602,14 @@ npm run eval -- --from "$evalDir/live-static.json" --adjudications static-decisi
 
 ### 工程测试
 
+**P4 重构回归**　`npm run test:p4.1` 依次执行服务端及客户端契约测试、构建、构建产物验证、浏览器 smoke、登录与故障恢复验收、前端基线对比。只测代码规模、首屏和画布性能时运行 `npm run baseline`。详见 [P4.1 验收清单与已知分页问题](docs/p4.1-acceptance.md)和 [v0.8.0 基线数据](docs/p4.1-baseline.json)。
+
 推送到 `main` 或提交拉取请求时，[DevFlow CI](.github/workflows/ci.yml) 在 Ubuntu 和 Node.js 24 上并行运行三项任务。`verification` 运行自动化测试、离线评测、构建及构建产物测试。`smoke` 使用 Chrome 验证浏览器流程。`sandbox` 在 Bubblewrap 中检查局部返工及 Chromium 冒烟，再验证五个正常项目和五个业务故障样例。三项任务均无需真实模型密钥。
 
 - `npm run test:dist` 在构建后用临时目录和随机端口验证跨目录启动、静态资源、API、数据库、运行历史和编译后的沙箱线程。另一个测试强制终止运行中的服务，重启后通过续跑接口验证已提交的节点不会再发起调用。
 - 开发测试先使用完整的 `npm ci` 安装依赖。`npm test` 包含 [API 集成测试](server/api.test.ts)，用本地假模型验证函数调用、错误分类、日志脱敏、节点中止和恢复，无需真实密钥。[工具测试](server/tools.test.ts) 验证审批绑定、隔离、取消和资源上限。[模板替换测试](server/replace.test.ts) 验证前端验收通过和修改次数耗尽两种情况下的分支汇合。[布局测试](server/layout.test.ts) 验证不同替换顺序、节点间距和重复排版。[运行时测试](server/runtime.test.ts) 覆盖 40 个节点、77 条边的长流程和一次退回 15 个上游的宽分支。
 - [补丁测试](server/patch.test.ts)和浏览器导出测试需要 Git。它们在临时目录中用 `git apply --check` 检查生成的补丁，覆盖 CRLF、UTF-8 BOM、文件末尾无换行、中文和空格路径。运行 DevFlow 本身无需安装 Git。
-- `npm run build` 后运行 `npm run smoke`，用编译后的服务、临时数据库和随机端口验证浏览器流程。默认使用本机 Edge，可设置 `BROWSER_CHANNEL=chrome` 切换 Chrome。测试会主动触发一次写入失败，日志中的 `run.save_failed` 属于预期行为。
+- `npm run build` 后运行 `npm run smoke`，用编译后的服务、临时数据库和随机端口验证浏览器流程。Windows 默认使用 Edge，其他平台默认使用 Chrome，可设置 `BROWSER_CHANNEL` 覆盖。测试会主动触发一次写入失败，日志中的 `run.save_failed` 属于预期行为。CI 的同一任务接着运行 `npm run test:release`，验证登录、检查点恢复、评测中心和退出。
 
 ## 后续里程碑
 

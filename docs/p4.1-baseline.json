@@ -1,0 +1,68 @@
+{
+  "version": "0.8.0",
+  "commit": "fc94c2afc3c7a5f0780c67d075bba5229de0b292",
+  "platform": "win32-x64",
+  "node": "v24.17.0",
+  "channel": "msedge",
+  "browser": "159.0.4402.55",
+  "viewport": {
+    "width": 1360,
+    "height": 840
+  },
+  "code": {
+    "web/main.tsx": 1739,
+    "server/app.ts": 896,
+    "shared/flow.ts": 786,
+    "server/engine.ts": 635,
+    "server/runtime.ts": 545,
+    "web/style.css": 818,
+    "studioLines": 1358,
+    "studioStateCount": 27
+  },
+  "startup": {
+    "entryBytes": 714583,
+    "jsFiles": 1,
+    "jsBytes": 714583,
+    "gzipBytes": 234349,
+    "readyMs": [
+      297.6,
+      267.6,
+      267.9,
+      280.6,
+      272.2
+    ],
+    "medianReadyMs": 272.2
+  },
+  "canvas": [
+    {
+      "nodes": 50,
+      "edges": 49,
+      "frames": 89,
+      "changes": 60,
+      "durationMs": 642.1,
+      "changesPerSec": 93.44,
+      "rafFps": 138.61,
+      "p95FrameMs": 13.4
+    },
+    {
+      "nodes": 100,
+      "edges": 99,
+      "frames": 128,
+      "changes": 60,
+      "durationMs": 915.5,
+      "changesPerSec": 65.54,
+      "rafFps": 139.81,
+      "p95FrameMs": 11
+    },
+    {
+      "nodes": 200,
+      "edges": 199,
+      "frames": 180,
+      "changes": 60,
+      "durationMs": 1519,
+      "changesPerSec": 39.5,
+      "rafFps": 118.5,
+      "p95FrameMs": 14
+    }
+  ]
+}
