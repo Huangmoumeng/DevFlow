@@ -201,15 +201,11 @@ export function createApp(env: NodeJS.ProcessEnv = process.env) {
     const before = cursorSchema.optional().safeParse(req.query.before);
     if (!before.success)
       return res.status(400).json({ error: "历史游标格式错误" });
-    const page = store.history(before.data);
+    const page = store.history(before.data, ownerId(req));
     if (!page)
       return res.status(400).json({ error: "历史游标已失效，请重新打开历史" });
     if (page.next) res.setHeader("X-Next-Cursor", page.next);
-    res.json(
-      auth.enabled
-        ? page.runs.filter((run) => owns(run, ownerId(req) ?? "local"))
-        : page.runs,
-    );
+    res.json(page.runs);
   });
   app.put("/api/flow", (req, res) => {
     const flow = flowSchema.safeParse(req.body);
@@ -232,9 +228,8 @@ export function createApp(env: NodeJS.ProcessEnv = process.env) {
   let unsaved: RunStream | undefined;
   let closing = false;
   function owns(run: Run, userId = auth.user.id) {
-    // Records from before P3.2 have no owner. The configured account is the
-    // migration owner so existing local history remains readable.
-    return !auth.enabled || !run.ownerId || run.ownerId === userId;
+    // Only the migration owner can read a legacy record without an owner.
+    return !auth.enabled || (run.ownerId ?? auth.user.id) === userId;
   }
   function findRun(id: string, userId = auth.user.id) {
     const run =

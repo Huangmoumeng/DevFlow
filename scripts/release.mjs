@@ -5,6 +5,7 @@ import { mkdtemp, readFile, rm } from "node:fs/promises";
 import { createServer } from "node:http";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { DatabaseSync } from "node:sqlite";
 import { chromium } from "playwright-core";
 import { createApp } from "../dist/server/app.js";
 import { benchmark } from "../benchmark/runner.ts";
@@ -29,6 +30,52 @@ const replies = {
 const calls = [];
 // Keep each step visible while recording, independently of the capture speed.
 const gates = Array.from({ length: 5 }, () => Promise.withResolvers());
+
+// Only seed the disposable release database, after checking the guest's empty history.
+async function checkGuestPages(page, url, flow) {
+  const database = new DatabaseSync(join(dir, "devflow.sqlite"));
+  const expected = [];
+  try {
+    const insert = database.prepare("INSERT INTO docs(id, body) VALUES (?, ?)");
+    for (let i = 0; i < 12; i++) {
+      for (const ownerId of ["demo", "guest"]) {
+        const task = ownerId + " #" + i;
+        const run = {
+          id: randomUUID(),
+          ownerId,
+          created: i,
+          mode: "demo",
+          flow: { ...flow, task },
+          events: [{ type: "finish" }],
+        };
+        insert.run(run.id, JSON.stringify({ version: 1, data: run }));
+        if (ownerId === "guest") expected.unshift(task);
+      }
+    }
+  } finally {
+    database.close();
+  }
+  await page.goto(url);
+  const button = (name) => page.getByRole("button", { name, exact: true });
+  async function check(number, titles) {
+    await page.getByText("运行历史 · 第 " + number + " 页").waitFor();
+    const rows = await page
+      .locator("article > details > summary")
+      .evaluateAll((summaries) =>
+        summaries.map((summary) => summary.firstChild.textContent.trim()),
+      );
+    assert.deepEqual(rows, titles);
+  }
+  await button("历史").click();
+  await check(1, expected.slice(0, 10));
+  assert.ok(await button("上一页").isDisabled());
+  await button("下一页").click();
+  await check(2, expected.slice(10));
+  assert.ok(await button("下一页").isDisabled());
+  await button("上一页").click();
+  await check(1, expected.slice(0, 10));
+}
+
 const stub = createServer(async (req, res) => {
   let body = "";
   for await (const chunk of req) body += chunk;
@@ -218,6 +265,7 @@ try {
     assert.deepEqual(await get("runs"), []);
     assert.equal((await get("metrics")).runs.started, 0);
     assert.equal((await get("benchmarks")).experiments.length, 0);
+    await checkGuestPages(page, url, saved.flow);
     assert.deepEqual(errors, []);
     if (demo) await demo.finish();
     console.log(
@@ -231,6 +279,7 @@ try {
         benchmarks: report.completed,
         sessionRevoked: true,
         ownerIsolation: true,
+        historyPagination: true,
       }),
     );
   } finally {

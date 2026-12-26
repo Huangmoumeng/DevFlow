@@ -135,7 +135,7 @@ test("P4.1 interleaved history preserves ownership and newest-first traversal", 
     const seen: string[] = [];
     const sizes: number[] = [];
     let cursor: string | null = null;
-    let foreign = 0;
+    const cursors: string[] = [];
     do {
       assert.ok(
         sizes.length < expected[user].length,
@@ -151,27 +151,76 @@ test("P4.1 interleaved history preserves ownership and newest-first traversal", 
       seen.push(...rows.map((row) => row.id));
       sizes.push(rows.length);
       cursor = response.headers.get("x-next-cursor");
-      if (cursor && cursor !== rows.at(-1)?.id) foreign++;
+      if (cursor) cursors.push(cursor);
     } while (cursor);
     assert.deepEqual(seen, expected[user]);
-    await t.test(user + " pages end with an owner-scoped cursor", (sub) => {
-      // P4.4 will move the user filter before LIMIT. Track only the observed
-      // v0.8 pattern as a known gap, never relax ownership or total ordering.
-      if (
-        process.env.DEVFLOW_STRICT_PAGING !== "1" &&
-        sizes.join(",") === "5,5,2" &&
-        foreign === (user === "bob" ? 2 : 0)
-      ) {
-        sub.todo(
-          "P4.4: global pagination yields 5/5/2 instead of 10/2, mismatched cursors: " +
-            foreign,
-        );
-        return;
-      }
+    await t.test(user + " pages end with an owner-scoped cursor", () => {
       assert.deepEqual(sizes, [pageSize, 2]);
-      assert.equal(foreign, 0);
+      assert.deepEqual(cursors, [expected[user][pageSize - 1]]);
+    });
+    await t.test(user + " cannot page from another user's cursor", async () => {
+      const other = user === "alice" ? "bob" : "alice";
+      const request = (id: string) =>
+        fetch(api.url + "/api/runs?before=" + id, api[user]);
+      const foreign = await request(expected[other][pageSize - 1]);
+      const missing = await request(crypto.randomUUID());
+      assert.equal(foreign.status, 400);
+      assert.equal(missing.status, 400);
+      assert.equal(foreign.headers.get("x-next-cursor"), null);
+      assert.deepEqual(await foreign.json(), await missing.json());
     });
   }
+});
+
+test("P4.1 scoped history keeps legacy order and only counts the owner's rows", async (t) => {
+  const expected: string[] = [];
+  const api = await accounts(t, (dir) => {
+    const store = openStore(dir);
+    try {
+      const insert = store.database.prepare(
+        "INSERT INTO docs(id, body) VALUES (?, ?)",
+      );
+      for (let i = 0; i < 2 * pageSize; i++) {
+        const id = crypto.randomUUID();
+        const run: Run = {
+          id,
+          created: i,
+          mode: "demo",
+          flow: example,
+          events: [{ type: "finish" }],
+        };
+        if (i < pageSize) expected.unshift(id);
+        if (i === 0)
+          insert.run(id, JSON.stringify(run)); // pre-auth, unversioned
+        else if (i === 1)
+          store.saveRun(run); // v1, no owner
+        else if (i === 2)
+          insert.run(id, JSON.stringify({ ...run, ownerId: "alice" }));
+        else store.saveRun({ ...run, ownerId: i < pageSize ? "alice" : "bob" });
+      }
+      store.saveDraft(example, "alice");
+    } finally {
+      store.close();
+    }
+  });
+  const first = await fetch(api.url + "/api/runs", api.alice);
+  assert.equal(first.status, 200);
+  const rows: Run[] = await first.json();
+  assert.deepEqual(
+    rows.map((row) => row.id),
+    expected,
+  );
+  assert.ok(rows.every((row) => row.ownerId === "alice"));
+  assert.equal(first.headers.get("x-next-cursor"), null);
+  const last = await fetch(
+    api.url + "/api/runs?before=" + expected.at(-1),
+    api.alice,
+  );
+  assert.deepEqual(await last.json(), []);
+  assert.equal(last.headers.get("x-next-cursor"), null);
+  const bob = await fetch(api.url + "/api/runs", api.bob);
+  assert.equal((await bob.json()).length, pageSize);
+  assert.equal(bob.headers.get("x-next-cursor"), null);
 });
 
 test("P3.2 isolates model profiles and drafts between configured users", async (t) => {

@@ -435,7 +435,7 @@ LangGraph 负责依赖调度。应用层在 SQLite 的 `checkpoints` 表中为�
 - `GET /api/runs/:runId/events?attempt=1&afterSeq=3` 通过 SSE 补发第 1 次执行中序号大于 3 的事件。若仍在执行，补发后继续实时推送。省略 `attempt` 默认订阅最新一次执行。
 - `POST /api/runs/:runId/cancel` 接受 `{"attempt":1}`，也支持用 `{}` 取消当前执行。建议带上次数，避免旧页面误取消后续尝试。202 表示已接收取消请求，实际结果由 SSE 或历史确认。参数错误返回 400，记录不存在返回 404，已结束或次数不匹配返回 409。取消会中止本地执行并向模型请求传递中止信号，服务商已经处理的请求仍可能计费。
 - `POST /api/runs/:runId/resume` 使用 JSON 请求体。普通运行可以发送 `{}`，推荐传入当前历史的 `{"attempt":1}` 以拒绝过期操作。审查请求还需传入原 `review` 文件和授权。服务端拒绝客户端覆盖工作流或注入上游结果。无效参数返回 400，缺少模型授权返回 403，记录不存在返回 404，忙碌、已成功、无检查点、尝试次数过期或输入不匹配返回 409。续跑 SSE 只发送本次新增事件。
-- `GET /api/runs` 返回按写入时间倒序排列的数组，每页最多 10 条。若还有更早的记录，响应头 `X-Next-Cursor` 给出本页最后一条记录的 UUID。将其作为 `GET /api/runs?before=<UUID>` 的参数获取下一页。没有该响应头即到达末页。无效或不存在的游标返回 400。
+- `GET /api/runs` 返回按首次写入顺序倒序排列的数组，每页最多 10 条。启用登录后，数据库先按当前账号筛选，再分页。若该账号还有更早的记录，响应头 `X-Next-Cursor` 给出本页最后一条记录的 UUID。将其作为 `GET /api/runs?before=<UUID>` 的参数获取下一页。没有该响应头即到达末页。无效、不存在或属于其他账号的游标返回 400。
 
 模型配置和节点使用可选字段 `maxOutputTokens`。调整失败节点后续跑的请求示例为 `{"attempt":1,"revision":4,"outputOverride":{"nodeId":"n2","maxOutputTokens":8192}}`。使用当前记录的执行次数和检查点版本。服务端只接受最后一次报错的模型节点，按执行次数在 `checkpoint.outputOverrides` 记录调整，并将其纳入检查点一致性校验。`metrics.nodes` 分别记录实际请求上限和服务商报告的用量。
 
@@ -602,7 +602,7 @@ npm run eval -- --from "$evalDir/live-static.json" --adjudications static-decisi
 
 ### 工程测试
 
-**P4 重构回归**　`npm run test:p4.1` 依次执行服务端及客户端契约测试、构建、构建产物验证、浏览器 smoke、登录与故障恢复验收、前端基线对比。只测代码规模、首屏和画布性能时运行 `npm run baseline`。详见 [P4.1 验收清单与已知分页问题](docs/p4.1-acceptance.md)和 [v0.8.0 基线数据](docs/p4.1-baseline.json)。
+**P4 重构回归**　`npm run test:p4.1` 依次执行服务端及客户端契约测试、构建、构建产物验证、浏览器 smoke、登录与故障恢复验收、前端基线对比。只测代码规模、首屏和画布性能时运行 `npm run baseline`。详见 [P4.1 验收清单与多用户分页回归](docs/p4.1-acceptance.md)和 [v0.8.0 基线数据](docs/p4.1-baseline.json)。
 
 推送到 `main` 或提交拉取请求时，[DevFlow CI](.github/workflows/ci.yml) 在 Ubuntu 和 Node.js 24 上并行运行三项任务。`verification` 运行自动化测试、离线评测、构建及构建产物测试。`smoke` 使用 Chrome 验证浏览器流程。`sandbox` 在 Bubblewrap 中检查局部返工及 Chromium 冒烟，再验证五个正常项目和五个业务故障样例。三项任务均无需真实模型密钥。
 

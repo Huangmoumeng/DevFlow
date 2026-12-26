@@ -54,7 +54,7 @@ function prepareStore(db: DatabaseSync) {
   );
   const save = db.prepare("INSERT OR REPLACE INTO docs VALUES (?,?)");
   const getRun = db.prepare("SELECT body FROM docs WHERE id=?");
-  const finish = db.prepare(`INSERT INTO docs(id, body) VALUES (?, ?)
+  const upsertRun = db.prepare(`INSERT INTO docs(id, body) VALUES (?, ?)
     ON CONFLICT(id) DO UPDATE SET body=excluded.body`);
   db.exec(`CREATE TABLE IF NOT EXISTS checkpoints (
     run_id TEXT PRIMARY KEY, seq INTEGER NOT NULL, body TEXT NOT NULL
@@ -70,7 +70,7 @@ function prepareStore(db: DatabaseSync) {
     const body = encode(runSchema.parse(run));
     db.exec("BEGIN IMMEDIATE");
     try {
-      finish.run(run.id, body);
+      upsertRun.run(run.id, body);
       remove.run(run.id);
       db.exec("COMMIT");
     } catch (error) {
@@ -100,13 +100,26 @@ function prepareStore(db: DatabaseSync) {
     .prepare("SELECT run_id FROM checkpoints ORDER BY rowid")
     .all())
     recover(String(row.run_id));
-  const cursor = db.prepare("SELECT rowid FROM docs WHERE id=?");
-  const first = db.prepare(
-    "SELECT id, body FROM docs WHERE id!='draft' AND id NOT LIKE 'draft:%' ORDER BY rowid DESC LIMIT ?",
-  );
-  const older = db.prepare(
-    "SELECT id, body FROM docs WHERE id!='draft' AND id NOT LIKE 'draft:%' AND rowid < ? ORDER BY rowid DESC LIMIT ?",
-  );
+  const isRun = "id!='draft' AND id NOT LIKE 'draft:%'";
+  // Mirror decode() for both legacy and enveloped documents. Damaged JSON
+  // must not prevent SQLite from opening the index for unrelated accounts.
+  const runOwner = `CASE WHEN json_valid(body) THEN
+    CASE WHEN json_type(body, '$.version') IS NULL
+      THEN json_extract(body, '$.ownerId')
+      ELSE json_extract(body, '$.data.ownerId')
+    END END`;
+  function historyQueries(scoped: boolean) {
+    const where = scoped ? `${isRun} AND ${runOwner} = ?` : isRun;
+    const select = `SELECT id, body FROM docs WHERE ${where}`;
+    const order = "ORDER BY rowid DESC LIMIT ?";
+    return {
+      cursor: db.prepare(`SELECT rowid FROM docs WHERE ${where} AND id = ?`),
+      first: db.prepare(`${select} ${order}`),
+      older: db.prepare(`${select} AND rowid < ? ${order}`),
+    };
+  }
+  const allRuns = historyQueries(false);
+  const ownerRuns = historyQueries(true);
   function readRun(id: string) {
     const row = getRun.get(id);
     if (!row) return;
@@ -129,19 +142,23 @@ function prepareStore(db: DatabaseSync) {
       if (legacy) save.run(key, String(legacy.body));
     },
     migrateRuns(ownerId: string) {
+      // SQLite orders equal index keys by rowid, including for backward scans.
+      db.exec(`CREATE INDEX IF NOT EXISTS docs_run_owner ON docs(${runOwner})`);
       const rows = db
         .prepare(
-          "SELECT id, body FROM docs WHERE id!='draft' AND id NOT LIKE 'draft:%'",
+          `SELECT id, body FROM docs WHERE ${isRun} AND ${runOwner} IS NULL`,
         )
         .all();
       for (const row of rows) {
+        let run: Run;
         try {
-          const parsed = runSchema.safeParse(decode(row.body));
-          if (parsed.success && !parsed.data.ownerId)
-            save.run(String(row.id), encode({ ...parsed.data, ownerId }));
+          run = runSchema.parse(decode(row.body));
         } catch {
-          // Keep corrupt history for the normal error path.
+          continue; // Never overwrite a damaged or unknown document.
         }
+        // UPSERT preserves the original rowid used by pagination.
+        if (!run.ownerId && run.id === row.id)
+          upsertRun.run(run.id, encode({ ...run, ownerId }));
       }
     },
     saveDraft(flow: Flow, ownerId = "local") {
@@ -165,15 +182,22 @@ function prepareStore(db: DatabaseSync) {
       recover(id);
       return readRun(id);
     },
-    history(before?: string) {
-      const anchor = before ? cursor.get(before) : undefined;
+    history(before?: string, ownerId?: string) {
+      const { cursor, first, older } =
+        ownerId === undefined ? allRuns : ownerRuns;
+      const scope = ownerId === undefined ? [] : [ownerId];
+      const anchor = before ? cursor.get(...scope, before) : undefined;
       if (before && !anchor) return null;
       const rows = anchor
-        ? older.all(anchor.rowid, pageSize + 1)
-        : first.all(pageSize + 1);
+        ? older.all(...scope, anchor.rowid, pageSize + 1)
+        : first.all(...scope, pageSize + 1);
       const runs = rows.slice(0, pageSize).map((row) => {
         const run = runSchema.parse(decode(row.body));
-        if (run.id !== row.id) throw Error("Invalid stored run id");
+        if (
+          run.id !== row.id ||
+          (ownerId !== undefined && run.ownerId !== ownerId)
+        )
+          throw Error("Invalid stored run");
         return run;
       });
       return {
