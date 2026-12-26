@@ -36,6 +36,17 @@ test("P3.3 keeps SQLite data in an external directory across app restarts", asyn
   const health = await fetch(first.url + "/api/health");
   assert.equal(health.status, 200);
   assert.equal((await health.json()).database, "ok");
+  const firstFlow = await (await fetch(first.url + "/api/flow")).json();
+  const firstRun = await fetch(first.url + "/api/runs", {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({
+      ...firstFlow.flow,
+      steps: firstFlow.flow.steps.slice(0, 1),
+      links: [],
+    }),
+  });
+  assert.match(await firstRun.text(), /"type":"saved"/);
   const firstServer = server;
   assert.ok(firstServer);
   await stopHttpServer(firstServer);
@@ -46,16 +57,5 @@ test("P3.3 keeps SQLite data in an external directory across app restarts", asyn
   close = undefined;
 
   const second = await start();
-  const flow = await (await fetch(second.url + "/api/flow")).json();
-  const response = await fetch(second.url + "/api/runs", {
-    method: "POST",
-    headers: { "Content-Type": "application/json" },
-    body: JSON.stringify({
-      ...flow.flow,
-      steps: flow.flow.steps.slice(0, 1),
-      links: [],
-    }),
-  });
-  assert.match(await response.text(), /"type":"saved"/);
   assert.equal((await (await fetch(second.url + "/api/runs")).json()).length, 1);
 });

@@ -9,6 +9,7 @@ COPY server ./server
 COPY shared ./shared
 COPY web ./web
 COPY benchmark ./benchmark
+COPY scripts ./scripts
 RUN npm run build
 
 FROM node:24-bookworm-slim AS runtime
