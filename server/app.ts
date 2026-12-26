@@ -51,6 +51,7 @@ import { workflowBudget } from "./budget.ts";
 import { benchmarkDataDir, createBenchmarkCenter } from "./benchmark-center.ts";
 import { benchmarkKindSchema } from "../shared/benchmark-center.ts";
 import { createAuth } from "./auth.ts";
+import { ownerMetrics, type AttemptResult } from "./observability.ts";
 
 export function createApp(env: NodeJS.ProcessEnv = process.env) {
   const folder = resolve(root, env.DEVFLOW_DATA_DIR || ".data");
@@ -94,6 +95,20 @@ export function createApp(env: NodeJS.ProcessEnv = process.env) {
   }
   const missing = { error: "节点引用的模型已删除，请重新选择模型后运行" };
   const app = express();
+  const byOwner = new Map<string, ReturnType<typeof ownerMetrics>>();
+  function metricsFor(req: express.Request) {
+    const id = ownerId(req) ?? "local";
+    let metrics = byOwner.get(id);
+    if (!metrics) {
+      metrics = ownerMetrics(env.DEVFLOW_LOG_RUNS === "1");
+      byOwner.set(id, metrics);
+    }
+    return metrics;
+  }
+  function busy(res: Response) {
+    metricsFor(res.req).busy();
+    return res.status(409).json({ error: "已有工作流在运行" });
+  }
 
   app.use("/api", (req, res, next) => {
     res.setHeader("Cache-Control", "no-store");
@@ -141,6 +156,21 @@ export function createApp(env: NodeJS.ProcessEnv = process.env) {
         uptimeSec: Math.floor(process.uptime()),
       });
     }
+  });
+  app.get("/api/metrics", (req, res) => {
+    res.json({
+      version,
+      process: {
+        uptimeSec: Math.floor(process.uptime()),
+        rssBytes: process.memoryUsage.rss(),
+        peakRssBytes: process.resourceUsage().maxRSS * 1024,
+      },
+      ...metricsFor(req).snapshot(),
+    });
+  });
+  app.use("/api", (req, res, next) => {
+    if (!req.path.startsWith("/auth/")) metricsFor(req).observeHttp(res);
+    next();
   });
   app.get("/api/flow", (req, res) => {
     res.json({
@@ -340,7 +370,7 @@ export function createApp(env: NodeJS.ProcessEnv = process.env) {
     }
   });
   app.post("/api/runs", async (req, res) => {
-    if (active) return res.status(409).json({ error: "已有工作流在运行" });
+    if (active) return busy(res);
     const parsed = flowSchema.safeParse(req.body);
     if (!parsed.success)
       return res
@@ -392,7 +422,7 @@ export function createApp(env: NodeJS.ProcessEnv = process.env) {
   });
 
   app.post("/api/runs/:id/fork", (req, res) => {
-    if (active) return res.status(409).json({ error: "已有工作流在运行" });
+    if (active) return busy(res);
     const id = cursorSchema.safeParse(req.params.id);
     const input = forkSchema.safeParse(req.body);
     if (!id.success || !input.success)
@@ -444,7 +474,7 @@ export function createApp(env: NodeJS.ProcessEnv = process.env) {
   app.post(
     ["/api/runs/:id/resume", "/api/runs/:id/approval"],
     async (req, res) => {
-      if (active) return res.status(409).json({ error: "已有工作流在运行" });
+      if (active) return busy(res);
       const id = cursorSchema.safeParse(req.params.id);
       const deciding = /\/approval\/?$/i.test(req.path);
       const approval = deciding
@@ -547,7 +577,14 @@ export function createApp(env: NodeJS.ProcessEnv = process.env) {
           run.checkpoint.attempt++;
           delete run.checkpoint.files;
           run.events.push({ type: "finish" });
-          store.saveRun(run);
+          const finish = metricsFor(req).begin(run);
+          try {
+            store.saveRun(run);
+          } catch (error) {
+            finish("persistence_failed");
+            throw error;
+          }
+          finish("rejected");
           return new RunStream(run).subscribe(res);
         }
       }
@@ -583,24 +620,30 @@ export function createApp(env: NodeJS.ProcessEnv = process.env) {
     },
   );
 
-  function streamRun(res: Response, run: Run, repository?: Repository) {
-    store.checkpoint(run);
-    const stream = new RunStream(run);
-    const controller = new AbortController();
-    active = { stream, controller };
-    stream.subscribe(res);
-    // Only the run owns the abort signal. Disconnecting removes a subscriber.
-    return executeRun(stream, controller, repository).finally(() => {
+  async function streamRun(res: Response, run: Run, repository?: Repository) {
+    const finish = metricsFor(res.req).begin(run);
+    let result: AttemptResult = "checkpoint_failed";
+    try {
+      store.checkpoint(run);
+      result = "execution_failed";
+      const stream = new RunStream(run);
+      const controller = new AbortController();
+      active = { stream, controller };
+      stream.subscribe(res);
+      // Only the run owns the abort signal. Disconnecting removes a subscriber.
+      result = await executeRun(stream, controller, repository);
+    } finally {
       active = undefined;
+      finish(result);
       if (closing) store.close();
-    });
+    }
   }
 
   async function executeRun(
     stream: RunStream,
     controller: AbortController,
     repository?: Repository,
-  ) {
+  ): Promise<AttemptResult> {
     const { run } = stream;
     const offset = run.events.length;
     const began = performance.now();
@@ -656,6 +699,7 @@ export function createApp(env: NodeJS.ProcessEnv = process.env) {
       stream.publish(event);
     }
     let executionError: string | undefined;
+    let failureCode: ExecutionFailure["code"] | undefined;
     try {
       const reserve =
         rates &&
@@ -753,6 +797,7 @@ export function createApp(env: NodeJS.ProcessEnv = process.env) {
         );
       const nodeId =
         failure.nodeId ?? (pending.length === 1 ? pending[0].id : undefined);
+      failureCode = failure.code;
       executionError = failure.message;
       if (failure.code === "truncated") {
         const metric = metrics.findLast(
@@ -819,6 +864,10 @@ export function createApp(env: NodeJS.ProcessEnv = process.env) {
       };
     }
     stream.finish(terminal);
+    if (terminal.type !== "failed") return terminal.type;
+    return terminal.stage === "persistence"
+      ? "persistence_failed"
+      : (failureCode ?? "execution_failed");
   }
   app.use("/api", (_, res) => res.status(404).json({ error: "接口不存在" }));
   const handleError: ErrorRequestHandler = (error, _req, res, next) => {

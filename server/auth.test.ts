@@ -103,6 +103,30 @@ test("P3.2 isolates model profiles and drafts between configured users", async (
   }
   const alice = { headers: await login("alice", "partition-password") };
   const bob = { headers: await login("bob", "bob-password") };
+  const endpoint = url + "/api/metrics";
+  assert.equal((await fetch(endpoint)).status, 401);
+  assert.equal((await fetch(url + "/api/health")).status, 200);
+  const run = await fetch(url + "/api/runs", {
+    method: "POST",
+    headers: bob.headers,
+    body: JSON.stringify({
+      task: "private run",
+      steps: [example.steps[0]],
+      links: [],
+    }),
+  });
+  assert.equal(run.status, 200);
+  await run.text();
+  const own = await (await fetch(endpoint, bob)).json();
+  const other = await (await fetch(endpoint, alice)).json();
+  assert.equal(own.runs.saved, 1);
+  assert.equal(own.http.streams, 1);
+  assert.equal(other.runs.started, 0);
+  assert.equal(other.http.completed, 0);
+  assert.doesNotMatch(
+    JSON.stringify(own),
+    /alice|bob|private run|password|Cookie/i,
+  );
   const model = await fetch(url + "/api/models", {
     method: "POST",
     headers: alice.headers,

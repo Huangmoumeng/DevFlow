@@ -140,6 +140,35 @@ async function load(level, dir) {
     child.send("memory");
     const [peakKiB] = await peak;
     assert.ok(peakKiB > 0);
+    // The server counts warmup too. Neither health probes nor scrapes are business requests.
+    const response = await api("metrics");
+    assert.equal(response.status, 200);
+    const metrics = await response.json();
+    const total = rounds + warmup;
+    const rejected = total * (level - 1);
+    assert.equal(metrics.runs.started, total);
+    assert.equal(metrics.runs.saved, total);
+    assert.equal(metrics.runs.active, 0);
+    assert.equal(metrics.runs.failed, 0);
+    assert.equal(metrics.runs.busyRejected, rejected);
+    assert.equal(
+      metrics.runs.savedLatency.samples,
+      Math.min(total, metrics.windowSize),
+    );
+    assert.ok(metrics.runs.savedLatency.p95Ms > 0);
+    assert.equal(metrics.model.requests, calls);
+    assert.equal(metrics.model.measuredResponses, 0);
+    assert.equal(metrics.model.estimatedUsd, null);
+    assert.equal(metrics.http.completed, total * level + 1); // includes GET /flow
+    assert.equal(metrics.http.streams, total);
+    assert.equal(metrics.http.clientErrors, rejected);
+    assert.equal(metrics.http.disconnected, 0);
+    assert.equal(metrics.http.serverErrors, 0);
+    assert.equal(
+      metrics.http.nonStreamLatency.samples,
+      Math.min(rejected + 1, metrics.windowSize),
+    );
+    assert.ok(metrics.process.peakRssBytes >= peakKiB * 1024);
     const summary = Object.entries(samples).map(([name, times]) => {
       totals[name].push(...times);
       return [name, { count: times.length, p95Ms: p95(times) }];
@@ -147,6 +176,8 @@ async function load(level, dir) {
     const row = {
       level,
       maxSaved,
+      metricsVerified: true,
+      serverSavedP95Ms: metrics.runs.savedLatency.p95Ms,
       ...Object.fromEntries(summary),
       peakMiB: +(peakKiB / 1024).toFixed(2),
       errors,

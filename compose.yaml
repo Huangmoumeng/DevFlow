@@ -17,6 +17,7 @@ services:
       DEVFLOW_AUTH_USER: ${DEVFLOW_AUTH_USER:-}
       DEVFLOW_AUTH_PASSWORD: ${DEVFLOW_AUTH_PASSWORD:-}
       DEVFLOW_AUTH_USERS: ${DEVFLOW_AUTH_USERS:-}
+      DEVFLOW_LOG_RUNS: ${DEVFLOW_LOG_RUNS:-0}
     volumes:
       - devflow-data:/var/lib/devflow
 

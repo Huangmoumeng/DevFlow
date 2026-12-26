@@ -525,6 +525,12 @@ test("rejection is durable, needs no source or provider, and never schedules the
     ["done", "finish"],
   );
   assert.equal(events[0].approval?.choice, "reject");
+  const { runs } = await api.metrics();
+  assert.equal(runs.started, 2);
+  assert.equal(runs.paused, 1);
+  assert.equal(runs.rejected, 1);
+  assert.equal(runs.saved, 0);
+  assert.equal(runs.busyRejected, 0);
   await api.restart();
   assert.equal((await api.history())[0].checkpoint?.files, undefined);
   await assertApiError(await api.request(route + "/resume", "POST", {}), 409);
@@ -728,6 +734,7 @@ async function setup(
     database: join(dir, "devflow.sqlite"),
     request,
     draft: () => read("flow"),
+    metrics: () => read("metrics"),
     history: (): Promise<Run[]> => read("runs"),
     run: () => request("runs", "POST", flow),
     async restart() {
@@ -2231,6 +2238,106 @@ async function pendingModel(t: TestContext) {
   assert.equal(pending!.req.url, "/v1/chat/completions");
   return { api, first, pending: pending! };
 }
+test("P3.5 metrics separate active attempts, busy submissions and completed SSE responses", async (t) => {
+  const { api, first, pending } = await pendingModel(t);
+  const active = await api.metrics();
+  assert.equal(active.runs.active, 1);
+  assert.equal(active.runs.started, 1);
+  assert.equal(active.http.active, 1);
+  assert.equal(active.runs.savedLatency.p95Ms, null);
+  assert.equal(active.http.completed, 1);
+  assert.equal((await api.request("health")).status, 200);
+  assert.deepEqual((await api.metrics()).http, active.http);
+  await assertApiError(await api.run(), 409);
+  reply(pending, "private stub output", "stop", 25);
+  await savedEvents(first);
+  const metrics = await api.metrics();
+  assert.equal(metrics.runs.active, 0);
+  assert.equal(metrics.runs.started, 1);
+  assert.equal(metrics.runs.saved, 1);
+  assert.equal(metrics.runs.busyRejected, 1);
+  assert.equal(metrics.runs.savedLatency.samples, 1);
+  assert.ok(metrics.runs.savedLatency.p95Ms > 0);
+  assert.equal(metrics.http.completed, 3);
+  assert.equal(metrics.http.active, 0);
+  assert.equal(metrics.http.streams, 1);
+  assert.equal(metrics.http.clientErrors, 1);
+  assert.equal(metrics.http.nonStreamLatency.samples, 2);
+  assert.ok(metrics.process.uptimeSec >= 0 && metrics.process.rssBytes > 0);
+  assert.equal(metrics.model.outputTokens, 25);
+  assert.equal(metrics.model.estimatedUsd, null);
+  assert.doesNotMatch(
+    JSON.stringify(metrics),
+    /local-only|private stub|API test|devflow-api-|127\.0\.0\.1/,
+  );
+  assert.ok(!JSON.stringify(metrics).includes(first.headers.get("x-run-id")!));
+  await api.restart();
+  const fresh = await api.metrics();
+  assert.equal(fresh.runs.started, 0);
+  assert.equal(fresh.model.requests, 0);
+  assert.equal(fresh.http.completed, 0);
+  assert.equal((await api.history()).length, 1);
+});
+
+test("P3.5 resume bills only new usage and logs safe per-attempt summaries", async (t) => {
+  captureFailures(t);
+  const logs: string[] = [];
+  t.mock.method(console, "info", (line: string) => logs.push(line));
+  let calls = 0;
+  const api = await setup(
+    t,
+    (req, res) => {
+      req.resume();
+      if (++calls === 1) reply(res, "private partial", "length", 10);
+      else reply(res, "private final", "stop", 40);
+    },
+    undefined,
+    {
+      DEVFLOW_LOG_RUNS: "1",
+      OPENAI_INPUT_USD_PER_MTOK: "2",
+      OPENAI_OUTPUT_USD_PER_MTOK: "6",
+    },
+  );
+  const { terminal } = await readRun(await api.run());
+  assert.equal(terminal.type, "failed");
+  await savedEvents(
+    await api.request("runs/" + terminal.runId + "/resume", "POST", {}),
+  );
+  const { runs, model } = await api.metrics();
+  assert.equal(runs.started, 2);
+  assert.equal(runs.attemptLatency.samples, 2);
+  assert.equal(runs.savedLatency.samples, 1);
+  assert.deepEqual(runs.failureCodes, { truncated: 1 });
+  assert.equal(model.requests, 2);
+  assert.equal(model.measuredResponses, 2);
+  assert.equal(model.pricedResponses, 2);
+  assert.equal(model.inputTokens, 200);
+  assert.equal(model.outputTokens, 50);
+  assert.ok(Math.abs(model.estimatedUsd - 0.0007) < 1e-10);
+  assert.doesNotMatch(
+    logs.join(" "),
+    /local-only|private|API test|127\.0\.0\.1/,
+  );
+  assert.deepEqual(
+    logs.map((line) => {
+      const entry = JSON.parse(line);
+      assert.equal(entry.event, "run.attempt_finished");
+      assert.equal(entry.runId, terminal.runId);
+      return [
+        entry.attempt,
+        entry.result,
+        entry.requests,
+        entry.inputTokens,
+        entry.outputTokens,
+      ];
+    }),
+    [
+      [1, "truncated", 1, 100, 10],
+      [2, "saved", 1, 100, 40],
+    ],
+  );
+});
+
 test("409 while model is pending, then releases busy and keeps only accepted runs in history", async (t) => {
   const { api, first, pending } = await pendingModel(t);
   assert.throws(
@@ -2392,6 +2499,14 @@ test("explicit cancellation with no listeners persists an error, replay and manu
     retried,
   );
   assert.equal((await api.history())[0].checkpoint?.attempt, 2);
+  const { runs, http, model } = await api.metrics();
+  assert.equal(runs.started, 2);
+  assert.equal(runs.cancelled, 1);
+  assert.equal(runs.saved, 1);
+  assert.equal(runs.failed, 0);
+  assert.equal(runs.busyRejected, 0);
+  assert.equal(http.disconnected, 1);
+  assert.equal(model.requests, 2);
   assert.equal((await savedEvents(await api.run())).at(-1)?.type, "finish");
 });
 
@@ -2436,6 +2551,28 @@ test("history uses stable newest-first cursors across inserts and draft updates"
   }
 });
 
+test("P3.5 initial checkpoint failure records HTTP 500 and releases the slot", async (t) => {
+  const api = await setup(t);
+  const db = new DatabaseSync(api.database);
+  try {
+    db.exec(`CREATE TRIGGER reject_checkpoint BEFORE INSERT ON checkpoints
+      BEGIN SELECT RAISE(ABORT, 'private checkpoint error'); END;`);
+    await assertApiError(await api.run(), 500);
+    const { runs, http } = await api.metrics();
+    assert.equal(runs.active, 0);
+    assert.equal(runs.started, 1);
+    assert.equal(runs.failed, 1);
+    assert.deepEqual(runs.failureCodes, { checkpoint_failed: 1 });
+    assert.equal(http.serverErrors, 1);
+    assert.equal(http.streams, 0);
+    db.exec("DROP TRIGGER reject_checkpoint");
+    await savedEvents(await api.run());
+    assert.equal((await api.metrics()).runs.saved, 1);
+  } finally {
+    db.close();
+  }
+});
+
 test("SQLite write failure sends failed, logs safe metadata and releases busy", async (t) => {
   const api = await setup(t, (req, res) => {
     req.resume();
@@ -2454,6 +2591,10 @@ test("SQLite write failure sends failed, logs safe metadata and releases busy", 
     );
     assert.equal(terminal.type, "failed");
     assert.equal(terminal.stage, "persistence");
+    const snapshot = await api.metrics();
+    assert.equal(snapshot.runs.failed, 1);
+    assert.equal(snapshot.runs.saved, 0);
+    assert.deepEqual(snapshot.runs.failureCodes, { persistence_failed: 1 });
     const replay = await readRun(
       await api.request("runs/" + terminal.runId + "/events?afterSeq=3"),
     );
@@ -2545,6 +2686,10 @@ for (const [code, message] of [
     assert.equal(terminal.type, "failed");
     assert.equal(terminal.stage, "execution");
     assert.match(terminal.text, message);
+    const stats = await api.metrics();
+    assert.equal(stats.runs.failed, 1);
+    assert.deepEqual(stats.runs.failureCodes, { [code]: 1 });
+    assert.doesNotMatch(JSON.stringify(stats), /private|local-only/);
     if (code === "truncated")
       assert.match(terminal.text, /未报告输出用量.*4096 Token/);
     assert.deepEqual(events, [
@@ -3329,6 +3474,15 @@ test("history stores provider usage, measured latency, estimated cost and HTTP r
     { OPENAI_INPUT_USD_PER_MTOK: "2", OPENAI_OUTPUT_USD_PER_MTOK: "6" },
   );
   await savedEvents(await api.run());
+  assert.deepEqual((await api.metrics()).model, {
+    requests: 2,
+    retries: 1,
+    measuredResponses: 1,
+    inputTokens: 200,
+    outputTokens: 100,
+    pricedResponses: 1,
+    estimatedUsd: 0.001,
+  });
   await api.restart();
   const [record] = await api.history();
   const metrics = record.metrics!;
