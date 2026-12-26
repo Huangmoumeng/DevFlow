@@ -76,6 +76,9 @@ export async function requestPatch(
     verifiedPatchSchema,
   );
 }
+export function logout() {
+  return request("auth/logout", "POST", {});
+}
 export async function getDraft() {
   return json(await request("flow"), draftSchema);
 }

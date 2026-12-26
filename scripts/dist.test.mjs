@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { spawn } from "node:child_process";
 import { startTestProcess, stopTestProcess } from "./test-server.ts";
-import { cp, mkdtemp, rm, stat, writeFile } from "node:fs/promises";
+import { cp, mkdtemp, readFile, rm, stat, writeFile } from "node:fs/promises";
 import { join, resolve } from "node:path";
 import { test } from "node:test";
 
@@ -93,7 +93,10 @@ test("compiled service starts outside the project with only dist and installed d
     assert.equal(health.status, 200);
     const healthBody = await health.json();
     assert.equal(healthBody.status, "ok");
-    assert.equal(healthBody.version, "0.7.0");
+    const metadata = JSON.parse(
+      await readFile(join(dir, "package.json"), "utf8"),
+    );
+    assert.equal(healthBody.version, metadata.version);
     assert.equal(healthBody.database, "ok");
     const index = await get("/");
     assert.equal(index.status, 200);

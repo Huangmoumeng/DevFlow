@@ -1,6 +1,6 @@
 {
   "name": "devflow",
-  "version": "0.7.0",
+  "version": "0.8.0",
   "license": "MIT",
   "description": "DevFlow · 基于 LangGraph 的多角色工作流编排器",
   "scripts": {
@@ -21,6 +21,7 @@
     "test:p3.3": "tsx --test server/docker.test.ts",
     "test:p3.4": "tsx --test server/load.test.ts",
     "test:p3.5": "tsx --test server/observability.test.ts server/api.test.ts server/auth.test.ts",
+    "test:p3.6": "npm run build && node --import tsx scripts/release.mjs",
     "load:stub": "tsc -p tsconfig.server.json && node scripts/load.mjs",
     "eval": "tsx scripts/eval.mjs",
     "eval:handoff": "tsx scripts/eval-handoff.mjs"

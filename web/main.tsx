@@ -90,6 +90,7 @@ import {
 } from "../shared/flow";
 import {
   getDraft,
+  logout,
   getModels,
   getHistory,
   saveDraft,
@@ -1003,8 +1004,12 @@ function Studio() {
         </button>
         <button
           onClick={async () => {
-            await fetch("/api/auth/logout", { method: "POST" });
-            location.reload();
+            try {
+              await logout();
+              location.reload();
+            } catch {
+              say("退出失败，请检查服务连接后重试");
+            }
           }}
         >
           退出

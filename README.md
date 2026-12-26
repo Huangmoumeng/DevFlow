@@ -1,15 +1,29 @@
 # DevFlow
 
-[版本记录与评测索引](CHANGELOG.md) · [数据迁移与恢复](#数据迁移与恢复)
-
-[最新正式版](https://github.com/Huangmoumeng/DevFlow/releases/latest) · [v0.7.0 P2 评测与回归基线](https://github.com/Huangmoumeng/DevFlow/releases/tag/v0.7.0)
-
 [![DevFlow CI](https://github.com/Huangmoumeng/DevFlow/actions/workflows/ci.yml/badge.svg?branch=main)](https://github.com/Huangmoumeng/DevFlow/actions/workflows/ci.yml)
+[![版本 v0.8.0](https://img.shields.io/badge/release-v0.8.0-126b59)](https://github.com/Huangmoumeng/DevFlow/releases/tag/v0.8.0)
 [![License MIT](https://img.shields.io/badge/license-MIT-blue.svg)](LICENSE)
 
 **DevFlow 是基于 LangGraph 的多角色工作流编排器。** 在本地用 React Flow 连接角色，按依赖并行执行。代码审查结果可定位到源码行，核对差异后即可导出补丁。断线后自动补齐进度，失败后可从 SQLite 检查点继续。
 
-**本次更新**　[项目源码模式](#按需求创建全栈项目)支持预览和导出完整项目 ZIP。开启隔离验证后，DevFlow 自动检查类型、构建并启动服务，用 Chromium 打开首页，再把实际错误交给对应节点修复。详见[库存台账生成实测](docs/inventory-live.md)和[隔离验证与返工实测](docs/verification-live.md)。
+**本地体验**　安装 Docker Compose v2，在干净的仓库根目录执行下列命令。未配置模型密钥时自动进入演示模式。
+
+```sh
+docker compose up -d --build --wait
+```
+
+打开 [工作台](http://127.0.0.1:4721/)，点击「运行工作流」。默认仅本机访问，Compose 会读取已有的 `.env` 和宿主机环境变量。共享演示前请先配置登录，见[单实例部署与恢复](docs/deployment.md)。
+
+[40 秒演示与验收记录](docs/p3.6-acceptance.md) · [分档压测](docs/p3.4-acceptance.md) · [运行指标](docs/p3.5-acceptance.md) · [版本记录](CHANGELOG.md) · [最新正式版](https://github.com/Huangmoumeng/DevFlow/releases/latest)
+
+![DevFlow 登录后执行四节点流程，交叉审查失败后复用三个已完成节点，查看评测并退出](docs/devflow-demo.gif)
+
+演示使用本地 stub。前三个节点保存后，交叉审查收到一次空响应。重启应用后从历史续跑，四节点流程共调用五次。画面中的模型输出和用量为合成数据，评测中心展示另一次独立的模拟评测。
+
+<details>
+<summary>源码交付、工作流功能与实测索引</summary>
+
+**源码交付**　[项目源码模式](#按需求创建全栈项目)支持预览和导出完整项目 ZIP。开启隔离验证后，DevFlow 自动检查类型、构建并启动服务，用 Chromium 打开首页，再把实际错误交给对应节点修复。详见[库存台账生成实测](docs/inventory-live.md)和[隔离验证与返工实测](docs/verification-live.md)。
 
 **运行预算**　[动态 Token 预算、截断重试、工作流费用上限和思考强度](#运行预算)。[四轮工单实测](docs/ticket-budget.md)分别统计截断、自动重试、人工续跑、交付差异和费用。
 
@@ -30,6 +44,8 @@
 [右键替换节点](#右键替换节点) · [工具调用与沙箱](#工具调用与沙箱) · [人工审批与版本管理](#人工审批与版本管理) · [条件分支与反馈](#条件分支与有限反馈) · [给节点选择模型](#给节点选择模型) · [只读审查演示](#只读仓库审查) · [可验证补丁提案](#可验证补丁提案) · [简历与面试说明](docs/interview.md)
 
 ![DevFlow 工作台](docs/editor.png)
+
+</details>
 
 ## 快速启动
 
@@ -486,12 +502,11 @@ npm start
 仓库提供 `Dockerfile` 和 `compose.yaml`。Compose 使用 Node.js 24 生产镜像，并把 SQLite、草稿、检查点、历史和模型加密文件放在命名卷 `devflow-data` 中。默认只绑定宿主机回环地址，避免未配置登录时直接暴露到局域网。
 
 ```sh
-docker compose build
-docker compose up -d
+docker compose up -d --build --wait
 curl http://127.0.0.1:4721/api/health
 ```
 
-需要模型时，在宿主机环境中设置 `OPENAI_API_KEY` 后再执行 `docker compose up -d`。对外访问前设置 `DEVFLOW_AUTH_REQUIRED=1`、`DEVFLOW_AUTH_USER` 和 `DEVFLOW_AUTH_PASSWORD`。`docker compose down` 会保留数据卷，删除卷前先备份。完整清单见 [P3.3 Docker 与 SQLite 验收清单](docs/p3.3-acceptance.md)。
+需要模型时，在宿主机环境中设置 `OPENAI_API_KEY` 后再执行 `docker compose up -d`。共享演示时启用登录，保留回环绑定，使用 SSH 端口转发访问。`docker compose down` 会保留数据卷。详见[部署、备份与回退步骤](docs/deployment.md)和 [P3.3 Docker 与 SQLite 验收清单](docs/p3.3-acceptance.md)。
 
 | 变量 | 默认值 | 说明 |
 | --- | --- | --- |

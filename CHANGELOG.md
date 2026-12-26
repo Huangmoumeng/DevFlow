@@ -1,6 +1,15 @@
 # DevFlow 版本记录
 
-## [v0.7.0](https://github.com/Huangmoumeng/DevFlow/releases/tag/v0.7.0) · 2026-12-23
+## [v0.8.0](https://github.com/Huangmoumeng/DevFlow/releases/tag/v0.8.0) · 2026-12-26
+
+本版覆盖 P3.1 至 P3.6，提供单实例部署、账号隔离、运行指标和可复现的浏览器演示。[查看与 v0.7.0 的差异](https://github.com/Huangmoumeng/DevFlow/compare/v0.7.0...v0.8.0)。
+
+- [服务健康检查](docs/p3.1-acceptance.md)和[账号隔离](docs/p3.2-acceptance.md)覆盖登录、模型、草稿、运行和评测。修复浏览器退出请求缺少 JSON 请求头导致会话未注销的问题。
+- [Docker 部署手册](docs/deployment.md)提供回环启动、命名卷冷备份、恢复和回退步骤。镜像构建上下文只纳入构建所需目录和文件。
+- [分档压测](docs/p3.4-acceptance.md)记录单实例同时执行 1 个 Run 的接纳边界。[指标接口](docs/p3.5-acceptance.md)按账号统计执行终态、时延和用量，续跑仅增加本次调用。
+- 新增 [40 秒演示](docs/devflow-demo.gif)和 [P3.6 本地验收](docs/p3.6-acceptance.md)。`npm run test:p3.6` 用浏览器和本地 stub 验证失败恢复、评测中心、退出和账号隔离。版本测试直接核对 npm 元数据、锁文件和健康响应。
+
+## [v0.7.0](https://github.com/Huangmoumeng/DevFlow/tree/v0.7.0) · 2026-12-23
 
 本次发布完成 P2 评测验证链路，覆盖评测中心、CI 回归和人工抽检重算。P2.8 的验收清单记录了抽检口径、未知判定拒绝、报告重算和评测中心回归结果。
 
