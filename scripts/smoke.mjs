@@ -568,16 +568,55 @@ try {
   await page.getByText("运行完成 · 结果已存入历史").waitFor();
   assert.equal(await page.locator("aside pre").count(), 4);
   await page.getByText("运行工作流", { exact: true }).click();
-  await page.locator(".card.done").first().waitFor();
+  // Require progress from this attempt, not a done card left by the previous run.
+  await page
+    .locator(".react-flow:has(.card.start) .card.done")
+    .first()
+    .waitFor();
+  const cancelling = page.waitForResponse(
+    (res) => res.request().method() === "POST" && res.url().endsWith("/cancel"),
+  );
   await page.getByRole("button", { name: "取消运行" }).click();
+  const cancellation = await cancelling;
+  assert.equal(cancellation.status(), 202);
   await page.getByText("运行已取消", { exact: true }).waitFor();
+  const runUrl = cancellation.url().slice(0, -"/cancel".length);
+  async function readCancelledRun() {
+    const response = await page.request.get(runUrl);
+    assert.equal(response.status(), 200);
+    return (await response.json()).run;
+  }
+  // Parallel siblings may commit before the server processes the click.
+  const cancelledRun = await readCancelledRun();
+  assert.equal(cancelledRun.events.at(-1).code, "cancelled");
+  const completed = new Set(
+    cancelledRun.events.filter((e) => e.type === "done").map((e) => e.id),
+  );
+  assert.equal(cancelledRun.flow.steps.length, 4);
+  assert.ok(completed.has("n1") && completed.size < 4);
+  const remaining = cancelledRun.flow.steps
+    .map((step) => step.id)
+    .filter((id) => !completed.has(id));
   await page.getByText("配置", { exact: true }).click();
   await page.getByLabel("工作流需求", { exact: true }).fill("保留未保存的修改");
   await page.getByText("历史", { exact: true }).click();
   await page.locator("article > details > summary").first().click();
-  await page.getByText(/复用 1 \/ 4 个节点/).waitFor();
+  await page.getByText(`复用 ${completed.size} / 4 个节点`).waitFor();
   await page.getByRole("button", { name: "从检查点继续" }).click();
   await page.getByText("续跑完成 · 已更新原记录").waitFor();
+  const resumedRun = await readCancelledRun();
+  assert.equal(resumedRun.checkpoint.attempt, 2);
+  assert.deepEqual(
+    resumedRun.events
+      .slice(cancelledRun.events.length)
+      .filter((event) => event.type === "start")
+      .map((event) => event.id)
+      .sort(),
+    remaining.sort(),
+  );
+  console.log(
+    `PASS · cancelled run reused ${completed.size} of 4 nodes and started only the remaining nodes`,
+  );
   assert.equal(await page.locator("aside pre").count(), 4);
   assert.equal(await page.locator(".card.done").count(), 0);
   await page.getByText("配置", { exact: true }).click();
