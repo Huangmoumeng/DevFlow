@@ -6,7 +6,7 @@ import { setImmediate as yieldLoop } from "node:timers/promises";
 import { join, resolve } from "node:path";
 import { homedir } from "node:os";
 import { DatabaseSync } from "node:sqlite";
-import { modelStore } from "../server/models.ts";
+import { modelReader } from "../server/models.ts";
 import { execute, modelAgent, type Agent } from "../server/engine.ts";
 import { ExecutionFailure } from "../server/failures.ts";
 import { workflowBudget, type Reserve } from "../server/budget.ts";
@@ -71,7 +71,7 @@ function profile(mode: Mode, dir: string, name?: string) {
   if (!name) throw new BenchError("live 必须显式指定 --model 和 --budget");
   const db = new DatabaseSync(join(dir, "devflow.sqlite"), { readOnly: true });
   try {
-    const models = modelStore(db, dir);
+    const models = modelReader(db, dir);
     const matches = models.all().filter((m) => m.name === name);
     if (matches.length !== 1) throw new BenchError("未找到唯一匹配的模型配置");
     const p = matches[0],

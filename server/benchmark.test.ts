@@ -4,6 +4,8 @@ import { mkdtempSync, rmSync, readFileSync, readdirSync } from "node:fs";
 import { join } from "node:path";
 import { tmpdir } from "node:os";
 import { spawnSync } from "node:child_process";
+import { DatabaseSync } from "node:sqlite";
+import { modelReader, modelStore } from "./models.ts";
 import { root } from "../server/config.ts";
 import { benchmark, ledger } from "../benchmark/runner.ts";
 import { suite } from "../benchmark/suite.ts";
@@ -22,6 +24,56 @@ function setup(t: TestContext) {
       .map((line) => JSON.parse(line));
   return { parent, opts, rows };
 }
+
+test("live preflight reads legacy profiles without migrating or sending a request", async (t) => {
+  const { opts } = setup(t);
+  const file = join(opts.dataDir, "devflow.sqlite");
+  const profile = {
+    id: crypto.randomUUID(),
+    name: "test-profile",
+    baseUrl: "http://127.0.0.1",
+    model: "test-model",
+  };
+  const db = new DatabaseSync(file);
+  try {
+    modelStore(db, opts.dataDir).put(profile, "local-only", "alice");
+    const reader = modelReader(db, opts.dataDir);
+    assert.deepEqual(reader.all("alice"), [profile]);
+    assert.deepEqual(reader.all("bob"), []);
+    assert.equal(reader.resolveModel(profile.id, {}, "bob"), undefined);
+    db.exec("ALTER TABLE models DROP COLUMN owner_id");
+  } finally {
+    db.close();
+  }
+  const before = readFileSync(file);
+  const fetchSpy = t.mock.method(globalThis, "fetch", () => {
+    throw Error("network disabled");
+  });
+  const report = await benchmark({
+    dataDir: opts.dataDir,
+    mode: "live",
+    model: profile.name,
+    selection: "B01",
+    budget: 1,
+    signal: AbortSignal.abort(),
+  });
+  assert.equal(report.requests, 0);
+  assert.equal(fetchSpy.mock.callCount(), 0);
+  const legacy = new DatabaseSync(file, { readOnly: true });
+  try {
+    const reader = modelReader(legacy, opts.dataDir);
+    assert.deepEqual(reader.all(), [profile]);
+    assert.deepEqual(reader.all("alice"), []);
+    assert.equal(reader.resolveModel(profile.id, {}, "alice"), undefined);
+    assert.equal(
+      reader.resolveModel(profile.id, {})?.OPENAI_MODEL,
+      profile.model,
+    );
+  } finally {
+    legacy.close();
+  }
+  assert.deepEqual(readFileSync(file), before);
+});
 
 test("five pinned case contracts; default excludes holdout; repeat isolates runs and never calls network", async (t) => {
   const { parent, opts, rows } = setup(t);

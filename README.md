@@ -546,6 +546,8 @@ npm run bench:matrix -- --budget 0.2,0.6,2 --case all --repeat 1 --verify
 
 [P2.5 QW 思考强度 live 对照](docs/p2.5-live-thinking.md) · [P3.1 服务健康与生产启动验收清单](docs/p3.1-acceptance.md) · [P3.2 登录与 Run 归属验收清单](docs/p3.2-acceptance.md) · `GET /api/health` 可用于本地启动和编译产物的就绪检查。
 
+[QW 五需求 live 通过率](docs/benchmark-live-five.md) · `low` 首轮业务通过 3/5，可运行 4/5。B04 首次受本机待机影响，单独补测通过 7/7 组。仅用补测替换 B04 后，业务通过 4/5，可运行 5/5，五项 P95 为 416.02 秒。
+
 [QW 留出集 live 矩阵实测](docs/benchmark-live-holdout.md) · 仅 1 个留出需求、每档 1 次，不能代表普遍模型质量。
 
 ### 数据迁移与恢复

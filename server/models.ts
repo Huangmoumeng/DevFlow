@@ -19,6 +19,9 @@ import type { Flow } from "../shared/flow.ts";
 import { configuredLimit } from "../shared/tokens.ts";
 import { callTimeoutMs, validCallTimeout } from "../shared/execution.ts";
 
+const context = (p: Profile) =>
+  Buffer.from(JSON.stringify([p.id, p.baseUrl, p.model]));
+
 export function modelStore(db: DatabaseSync, folder: string) {
   db.exec(
     "CREATE TABLE IF NOT EXISTS models (id TEXT PRIMARY KEY, profile TEXT NOT NULL, secret BLOB NOT NULL)",
@@ -33,31 +36,21 @@ export function modelStore(db: DatabaseSync, folder: string) {
     );
   const keyPath = join(folder, ".env.models.key");
   const list = db.prepare("SELECT profile FROM models ORDER BY rowid");
-  const allRows = db.prepare("SELECT profile FROM models ORDER BY rowid");
-  const get = db.prepare(
-    "SELECT profile, secret FROM models WHERE id=? AND (? IS NULL OR owner_id=?)",
-  );
+  const get = db.prepare("SELECT secret FROM models WHERE id=? AND owner_id=?");
   const save = db.prepare(
     "INSERT INTO models(id,profile,secret,owner_id) VALUES (?, ?, ?, ?) ON CONFLICT(id) DO UPDATE SET profile=excluded.profile, secret=excluded.secret, owner_id=excluded.owner_id",
   );
   const remove = db.prepare(
     "DELETE FROM models WHERE id=? AND (? IS NULL OR owner_id=?)",
   );
-  const owned = db.prepare(
-    "SELECT profile FROM models WHERE (? IS NULL OR owner_id=?) ORDER BY rowid",
-  );
   const migrate = db.prepare(
     "UPDATE models SET owner_id=? WHERE owner_id='legacy'",
   );
-  const parse = (body: unknown) =>
-    profileSchema.parse(JSON.parse(String(body)));
   function secretKey() {
     if (!existsSync(keyPath) && !list.get())
       writeFileSync(keyPath, randomBytes(32), { flag: "wx", mode: 0o600 });
     return readFileSync(keyPath);
   }
-  const context = (p: Profile) =>
-    Buffer.from(JSON.stringify([p.id, p.baseUrl, p.model]));
   function put(profile: Profile, apiKey?: string, ownerId = "local") {
     let secret: Uint8Array;
     if (apiKey) {
@@ -70,13 +63,38 @@ export function modelStore(db: DatabaseSync, folder: string) {
       ]);
       secret = Buffer.concat([nonce, cipher.getAuthTag(), encrypted]);
     } else {
-      const row = get.get(profile.id, ownerId, ownerId) as
+      const row = get.get(profile.id, ownerId) as
         { secret: Uint8Array } | undefined;
       if (!row) throw Error("模型配置不存在");
       secret = row.secret;
     }
     save.run(profile.id, JSON.stringify(profile), secret, ownerId);
   }
+  return {
+    ...modelReader(db, folder),
+    put,
+    delete: (id: string, ownerId?: string) =>
+      remove.run(id, ownerId ?? null, ownerId ?? null),
+    migrateLegacy: (ownerId: string) => migrate.run(ownerId),
+  };
+}
+
+// Live benchmarks open the database read-only, possibly before the server's
+// first migration. Never create a key or change the schema on this path.
+export function modelReader(db: DatabaseSync, folder: string) {
+  const scoped = db
+    .prepare("PRAGMA table_info(models)")
+    .all()
+    .some((column) => column.name === "owner_id");
+  const where = `(? IS NULL OR ${scoped ? "owner_id" : "NULL"}=?)`;
+  const list = db.prepare(
+    `SELECT profile FROM models WHERE ${where} ORDER BY rowid`,
+  );
+  const get = db.prepare(
+    `SELECT profile, secret FROM models WHERE id=? AND ${where}`,
+  );
+  const parse = (body: unknown) =>
+    profileSchema.parse(JSON.parse(String(body)));
   function resolveModel(id: string, env: NodeJS.ProcessEnv, ownerId?: string) {
     const row = get.get(id, ownerId ?? null, ownerId ?? null) as
       { profile: string; secret: Uint8Array } | undefined;
@@ -84,7 +102,7 @@ export function modelStore(db: DatabaseSync, folder: string) {
     const p = parse(row.profile);
     const cipher = createDecipheriv(
       "aes-256-gcm",
-      secretKey(),
+      readFileSync(join(folder, ".env.models.key")),
       row.secret.subarray(0, 12),
     );
     cipher.setAAD(context(p));
@@ -106,14 +124,10 @@ export function modelStore(db: DatabaseSync, folder: string) {
   }
   return {
     all: (ownerId?: string) =>
-      (ownerId === undefined ? allRows.all() : owned.all(ownerId, ownerId)).map(
-        (row) => parse(row.profile),
-      ),
-    put,
+      list
+        .all(ownerId ?? null, ownerId ?? null)
+        .map((row) => parse(row.profile)),
     resolveModel,
-    delete: (id: string, ownerId?: string) =>
-      remove.run(id, ownerId ?? null, ownerId ?? null),
-    migrateLegacy: (ownerId: string) => migrate.run(ownerId),
   };
 }
 
@@ -147,12 +161,9 @@ export function modelsRouter(
   router.post("/", (req, res) => {
     const input = createModelSchema.safeParse(req.body);
     if (!input.success)
-      return res
-        .status(400)
-        .json({
-          error:
-            "请检查模型名称、模型 ID、接口地址、密钥、最大输出 Token 和单价",
-        });
+      return res.status(400).json({
+        error: "请检查模型名称、模型 ID、接口地址、密钥、最大输出 Token 和单价",
+      });
     const { apiKey, ...values } = input.data;
     if (models.all(ownerId(req)).some((p) => p.name === values.name))
       return res.status(409).json({ error: "该显示名称已使用" });
@@ -192,11 +203,9 @@ export function modelsRouter(
     if (!id.success || !models.all(ownerId(req)).some((p) => p.id === id.data))
       return res.status(404).json({ error: "模型配置不存在，请刷新" });
     if (draft(ownerId(req)).steps.some((s) => s.modelId === id.data))
-      return res
-        .status(409)
-        .json({
-          error: "已保存的工作流仍在使用此模型，请先更换节点模型并保存工作流",
-        });
+      return res.status(409).json({
+        error: "已保存的工作流仍在使用此模型，请先更换节点模型并保存工作流",
+      });
     models.delete(id.data, ownerId(req));
     res.json(catalog(req));
   });
