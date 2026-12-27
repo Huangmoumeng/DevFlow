@@ -105,8 +105,46 @@ async function accounts(t: TestContext, seed?: (dir: string) => void) {
   }
   const alice = { headers: await login("alice", "partition-password") };
   const bob = { headers: await login("bob", "bob-password") };
-  return { alice, bob, url };
+  return { alice, bob, url, dataDir };
 }
+
+test("P4.4 another user's resume cannot discard a failed save replay", async (t) => {
+  const { alice, bob, url, dataDir } = await accounts(t);
+  const { DatabaseSync } = await import("node:sqlite");
+  const db = new DatabaseSync(join(dataDir, "devflow.sqlite"));
+  try {
+    db.exec(`CREATE TRIGGER reject_run BEFORE INSERT ON docs WHEN NEW.id != 'draft'
+      BEGIN SELECT RAISE(ABORT, 'simulated write failure'); END;`);
+  } finally {
+    db.close();
+  }
+  const logs: string[] = [];
+  t.mock.method(console, "error", (line: string) => logs.push(line));
+  const response = await fetch(url + "/api/runs", {
+    ...alice,
+    method: "POST",
+    body: JSON.stringify({
+      task: "replay",
+      steps: [example.steps[0]],
+      links: [],
+    }),
+  });
+  assert.equal(response.status, 200);
+  const stream = await response.text();
+  assert.match(stream, /"stage":"persistence"/);
+  assert.equal(JSON.parse(logs[0]).event, "run.save_failed");
+  const runUrl = url + "/api/runs/" + response.headers.get("x-run-id");
+  const denied = await fetch(runUrl + "/resume", {
+    ...bob,
+    method: "POST",
+    body: "{}",
+  });
+  assert.equal(denied.status, 404);
+  assert.equal((await fetch(runUrl + "/events", bob)).status, 404);
+  const replay = await fetch(runUrl + "/events", alice);
+  assert.equal(replay.status, 200);
+  assert.equal(await replay.text(), stream);
+});
 
 test("P4.1 interleaved history preserves ownership and newest-first traversal", async (t) => {
   const expected = { alice: [] as string[], bob: [] as string[] };

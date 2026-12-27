@@ -2238,6 +2238,28 @@ async function pendingModel(t: TestContext) {
   assert.equal(pending!.req.url, "/v1/chat/completions");
   return { api, first, pending: pending! };
 }
+test("P4.4 submissions share one slot within an app but not between apps", async (t) => {
+  const { api, first, pending } = await pendingModel(t);
+  try {
+    const other = await setup(t);
+    for (const path of [
+      "runs",
+      "runs/invalid/fork",
+      "runs/invalid/resume",
+      "runs/invalid/approval",
+    ]) {
+      await assertApiError(await api.request(path, "POST", {}), 409);
+    }
+    await savedEvents(await other.run());
+    assert.equal((await other.metrics()).runs.busyRejected, 0);
+    assert.equal((await api.metrics()).runs.busyRejected, 4);
+    assert.equal((await api.metrics()).runs.active, 1);
+  } finally {
+    reply(pending);
+    await savedEvents(first);
+  }
+  assert.equal((await api.metrics()).runs.active, 0);
+});
 test("P3.5 metrics separate active attempts, busy submissions and completed SSE responses", async (t) => {
   const { api, first, pending } = await pendingModel(t);
   const active = await api.metrics();
@@ -2599,6 +2621,17 @@ test("SQLite write failure sends failed, logs safe metadata and releases busy", 
       await api.request("runs/" + terminal.runId + "/events?afterSeq=3"),
     );
     assert.deepEqual(replay, { events: [], terminal });
+    await assertApiError(
+      await api.request("runs/" + terminal.runId + "/resume", "POST", {}),
+      409,
+    );
+    assert.deepEqual(
+      await readRun(
+        await api.request("runs/" + terminal.runId + "/events?afterSeq=3"),
+      ),
+      replay,
+      "Rejected resume must keep the failed persistence acknowledgement",
+    );
     assert.match(terminal.text, /保存失败/);
     assert.doesNotMatch(terminal.text, /private database detail/);
     assert.deepEqual(await api.history(), []);

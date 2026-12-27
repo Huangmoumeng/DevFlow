@@ -413,7 +413,8 @@ LangGraph 负责依赖调度。应用层在 SQLite 的 `checkpoints` 表中为�
 - [web/api.ts](web/api.ts) 处理 HTTP 请求和流式事件解析。
 - [shared/flow.ts](shared/flow.ts) 定义共享 Zod 契约、默认流程、连线检查和节点状态。
 - [server/runtime.ts](server/runtime.ts) 负责 LangGraph 调度、分支跳过、反馈迭代和检查点复用。[server/engine.ts](server/engine.ts) 负责演示和模型调用。
-- [server/index.ts](server/index.ts) 加载环境并启动本地服务。[server/app.ts](server/app.ts) 创建 Express 应用，每个实例独立管理 SQLite 连接和运行状态。
+- [server/index.ts](server/index.ts) 加载环境并启动本地服务。[server/app.ts](server/app.ts) 装配应用和公共中间件，依次注册[身份与探针](server/system-routes.ts)、[工作区](server/workspace-routes.ts)和[运行接口](server/run-routes.ts)。
+- [server/run-commands.ts](server/run-commands.ts) 校验新建、分叉、审批和续跑请求。[server/run-service.ts](server/run-service.ts) 管理每个实例的运行位置、访问归属、回放和取消。[server/run-execution.ts](server/run-execution.ts) 调度节点，记录用量，提交检查点和最终结果。
 - [server/store.ts](server/store.ts) 管理 SQLite 文档版本与历史分页。
 - [server/checkpoints.ts](server/checkpoints.ts) 依据已提交事件构建版本索引，校验快照和结果的一致性。
 - [server/streams.ts](server/streams.ts) 管理 SSE 订阅、心跳、按序号重放与终态确认。
@@ -609,6 +610,8 @@ npm run eval -- --from "$evalDir/live-static.json" --adjudications static-decisi
 [P4.2 工作台状态拆分](docs/p4.2-acceptance.md)记录编辑、模型选择、运行与历史分页的代码入口及复验结果。单独验证状态转换可运行 `node --import tsx --test server/studio.test.ts`。
 
 [P4.3 工作台组件拆分](docs/p4.3-acceptance.md)列出画布、侧栏、节点设置和运行结果的维护入口。浏览器回归会核对修改草稿后，运行快照和历史记录仍保留原节点名称、输出与用量。
+
+[P4.4 服务端路由与运行逻辑拆分](docs/p4.4-acceptance.md)记录请求处理顺序、实例互斥和保存失败后的事件回放。单独复验可运行 `node --import tsx --test server/api.test.ts server/auth.test.ts`。
 
 推送到 `main` 或提交拉取请求时，[DevFlow CI](.github/workflows/ci.yml) 在 Ubuntu 和 Node.js 24 上并行运行三项任务。`verification` 运行自动化测试、离线评测、构建及构建产物测试。`smoke` 使用 Chrome 验证浏览器流程。`sandbox` 在 Bubblewrap 中检查局部返工及 Chromium 冒烟，再验证五个正常项目和五个业务故障样例。三项任务均无需真实模型密钥。
 
