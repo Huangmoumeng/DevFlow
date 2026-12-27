@@ -20,6 +20,10 @@ assert.equal(
   "index must load only the entry module",
 );
 assert.ok(!html.includes("/web/main.tsx"), "index must reference built assets");
+assert.ok(
+  entry.toString().includes("页面资源加载失败"),
+  "entry must include the lazy-load recovery boundary",
+);
 
 const names = await readdir(assets);
 const js = names.filter((name) => name.endsWith(".js"));

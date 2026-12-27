@@ -25,6 +25,7 @@
     "test:p3.6": "npm run build && node --import tsx scripts/release.mjs",
     "test:p4.1": "npm test && npm run build && npm run test:dist && npm run smoke && npm run test:release && node scripts/baseline.mjs",
     "test:p4.5": "npm run build && node scripts/frontend-build.test.mjs && npm run smoke",
+    "test:p4.6": "npm run build && node scripts/frontend-build.test.mjs && npm run smoke && npm run test:dist",
     "baseline": "npm run build && node scripts/baseline.mjs",
     "load:stub": "tsc -p tsconfig.server.json && node scripts/load.mjs",
     "eval": "tsx scripts/eval.mjs",

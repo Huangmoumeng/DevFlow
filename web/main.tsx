@@ -1,6 +1,7 @@
 import { lazy, Suspense, useEffect, useState } from "react";
 import { createRoot } from "react-dom/client";
 import { Workflow } from "lucide-react";
+import { LazyBoundary } from "./lazy-boundary";
 import "./style.css";
 
 const Studio = lazy(() =>
@@ -80,15 +81,17 @@ function AuthGate() {
       </main>
     );
   return (
-    <Suspense
-      fallback={
-        <main>
-          <p className="auth-panel">正在加载工作台…</p>
-        </main>
-      }
-    >
-      <Studio />
-    </Suspense>
+    <LazyBoundary fullPage>
+      <Suspense
+        fallback={
+          <main>
+            <p className="auth-panel">正在加载工作台…</p>
+          </main>
+        }
+      >
+        <Studio />
+      </Suspense>
+    </LazyBoundary>
   );
 }
 
