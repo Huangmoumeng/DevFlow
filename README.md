@@ -613,6 +613,8 @@ npm run eval -- --from "$evalDir/live-static.json" --adjudications static-decisi
 
 [P4.4 服务端路由与运行逻辑拆分](docs/p4.4-acceptance.md)记录请求处理顺序、实例互斥和保存失败后的事件回放。单独复验可运行 `node --import tsx --test server/api.test.ts server/auth.test.ts`。
 
+[P4.5 前端路由级代码拆分与构建产物优化](docs/p4.5-acceptance.md)记录登录入口、工作台和历史、评测、运行结果等懒加载分块。单独复验可运行 `npm run check && npm run build && node scripts/frontend-build.test.mjs && npm run smoke`。
+
 推送到 `main` 或提交拉取请求时，[DevFlow CI](.github/workflows/ci.yml) 在 Ubuntu 和 Node.js 24 上并行运行三项任务。`verification` 运行自动化测试、离线评测、构建及构建产物测试。`smoke` 使用 Chrome 验证浏览器流程。`sandbox` 在 Bubblewrap 中检查局部返工及 Chromium 冒烟，再验证五个正常项目和五个业务故障样例。三项任务均无需真实模型密钥。
 
 - `npm run test:dist` 在构建后用临时目录和随机端口验证跨目录启动、静态资源、API、数据库、运行历史和编译后的沙箱线程。另一个测试强制终止运行中的服务，重启后通过续跑接口验证已提交的节点不会再发起调用。
