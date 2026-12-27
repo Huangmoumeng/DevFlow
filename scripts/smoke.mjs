@@ -321,10 +321,70 @@ try {
   await page.getByText("运行工作流", { exact: true }).click();
   await page.getByText("运行完成", { exact: false }).waitFor();
   assert.equal(await page.locator(".card.done").count(), 4);
+
+  // P4.3: a draft edit must stay on the canvas, never in either result view.
+  const nodeTitles = (container) =>
+    page
+      .locator(container + " [data-result-node] > summary")
+      .evaluateAll((items) =>
+        items.map(
+          (item) =>
+            item.firstChild.textContent.trim() +
+            " · " +
+            item.querySelector("small").textContent.trim(),
+        ),
+      );
+  const savedTitles = await nodeTitles("aside");
+  assert.equal(savedTitles.length, 4);
+  assert.deepEqual(
+    (
+      await page
+        .locator(".card")
+        .evaluateAll((cards) =>
+          cards.map((card) => card.getAttribute("aria-label")),
+        )
+    ).sort(),
+    [...savedTitles].sort(),
+  );
+  const savedResults = await page.locator("aside pre").allTextContents();
+  const savedUsage = await page.locator("aside .usage-total").textContent();
+  const configTab = page.getByText("配置", { exact: true });
+  const resultsTab = page.getByText("运行结果", { exact: true });
+  const nodeName = page.getByLabel("节点名称", { exact: true });
+  await configTab.click();
+  const originalName = await nodeName.inputValue();
+  await nodeName.fill("仅修改当前草稿");
+  await page.locator('.card[aria-label="仅修改当前草稿"]').waitFor();
+  await resultsTab.click();
+  await page.getByText(/当前画布与快照不同/).waitFor();
+  assert.equal(await page.locator(".card.done").count(), 0);
+  assert.deepEqual(await nodeTitles("aside"), savedTitles);
+  assert.deepEqual(
+    await page.locator("aside pre").allTextContents(),
+    savedResults,
+  );
   await page.getByText("历史", { exact: true }).click();
   await page.locator("article summary").first().click();
   assert.equal(await page.locator("article pre").count(), 4);
+  assert.deepEqual(await nodeTitles("article"), savedTitles);
+  assert.deepEqual(
+    await page.locator("article pre").allTextContents(),
+    savedResults,
+  );
+  assert.equal(
+    await page.locator("article .usage-total").textContent(),
+    savedUsage,
+  );
   await page.getByText("关闭", { exact: true }).click();
+  await configTab.click();
+  assert.equal(await nodeName.inputValue(), "仅修改当前草稿");
+  await nodeName.fill(originalName);
+  await resultsTab.click();
+  assert.equal(await page.locator(".card.done").count(), 4);
+  assert.equal(await page.getByText(/当前画布与快照不同/).count(), 0);
+  console.log(
+    "PASS · P4.3 canvas, configuration, result snapshot and history agree",
+  );
 
   // Fail only the second run's history insert in the disposable database.
   const db = new DatabaseSync(join(dir, "devflow.sqlite"));
