@@ -43,6 +43,12 @@ async function readSource({ path, file }: Candidate): Promise<SelectedFile> {
   return { ...source, digest };
 }
 
+export function useRepositorySelection() {
+  const [selection, onChange] = useState(emptySelection);
+  const [reading, onReading] = useState(false);
+  return { selection, reading, onChange, onReading };
+}
+
 export function RepositoryPicker({
   selection,
   onChange,

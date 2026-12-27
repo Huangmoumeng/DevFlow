@@ -1,27 +1,23 @@
-import { RepositoryPicker, CitationView, emptySelection } from "./repository";
+import {
+  RepositoryPicker,
+  CitationView,
+  useRepositorySelection,
+} from "./repository";
 import { PatchButton } from "./patch";
 import { NodeMenu } from "./node-menu";
-import { deleteStep } from "../shared/replace";
-import { layoutFlow } from "../shared/layout";
 import { sampleScript, toolNames } from "../shared/tools";
 import { ApprovalPanel, Versions } from "./approval";
 import { OutputSettings, RoundResults } from "./feedback";
 import { Library, icons, dragType } from "./library";
-import {
-  createStep,
-  insertTemplate,
-  nodePresets,
-  type Role,
-} from "../shared/templates";
-import { ModelPicker, ModelSettings, type ModelPickerProps } from "./models";
+import { nodePresets, type Role } from "../shared/templates";
+import { ModelPicker, ModelSettings } from "./models";
 import { NodeLimit, ResumeButton } from "./output-limit";
 import { BudgetSettings } from "./budget-settings";
 import { ExecutionPanel } from "./execution-settings";
 import { ProjectStart } from "./project";
 import { ProjectExport } from "./project-export";
 import { BenchmarkCenter } from "./benchmark-center";
-import type { Catalog } from "../shared/models";
-import { useEffect, useState } from "react";
+import { useEffect, useMemo, useState } from "react";
 import { createRoot } from "react-dom/client";
 import {
   ReactFlow,
@@ -30,15 +26,9 @@ import {
   MiniMap,
   Handle,
   Position,
-  addEdge,
-  useNodesState,
-  useEdgesState,
   useReactFlow,
   ReactFlowProvider,
-  type Node,
   type NodeProps,
-  type OnConnectEnd,
-  type Edge,
 } from "@xyflow/react";
 import {
   CircleX,
@@ -64,54 +54,32 @@ import "./style.css";
 import "./models.css";
 import {
   connectionIssue,
-  persistedProgress,
   splitRole,
-  reusable,
   rejected,
   canResume,
   modelRole,
   pendingApproval,
   declined,
-  type Approval,
-  type OutputOverride,
-  attemptStart,
   currentEvents,
   nodeStatus,
-  example,
   hasModelSteps,
   usesModel,
   defaultModeChanged,
   validateGraph,
   type Flow,
-  type Step,
   type RunEvent,
   type Run,
-  type Subscription,
 } from "../shared/flow";
+import { getDraft, logout, getModels, saveDraft } from "./api";
 import {
-  getDraft,
-  logout,
-  getModels,
-  getHistory,
-  saveDraft,
-  runFlow,
-  resumeFlow,
-  forkFlow,
-  getRun,
-  watchRun,
-  cancelRun,
-  type StreamHooks,
-} from "./api";
-
-const watchKey = "devflow.watch";
-function rememberWatch(id?: string) {
-  try {
-    if (id) sessionStorage.setItem(watchKey, id);
-    else sessionStorage.removeItem(watchKey);
-  } catch {
-    // Browser storage is optional. Active runs can be discovered on refresh.
-  }
-}
+  useWorkflowEditor,
+  fitOptions,
+  signature,
+  type CardNode,
+} from "./studio/use-workflow-editor";
+import { useHistory } from "./studio/use-history";
+import { useStudioModels, modelUsage } from "./studio/use-studio-models";
+import { useRunSession, findWatchedRun } from "./studio/use-run-session";
 
 const statusLabels = {
   waiting: "等待",
@@ -121,9 +89,6 @@ const statusLabels = {
   skipped: "未执行",
   paused: "待审批",
   declined: "已拒绝",
-};
-type HistoryPage = Awaited<ReturnType<typeof getHistory>> & {
-  cursors: string[];
 };
 
 const names = {
@@ -140,15 +105,6 @@ const names = {
   tool: "本地执行",
   approval: "人工确认",
 };
-type CardNode = Node<
-  {
-    step: Step;
-    status?: ReturnType<typeof nodeStatus>;
-    active?: boolean;
-    picker?: ModelPickerProps;
-  },
-  "agent"
->;
 function Card({ data }: NodeProps<CardNode>) {
   const { role, label } = data.step;
   const Icon = icons[role];
@@ -220,25 +176,6 @@ function Card({ data }: NodeProps<CardNode>) {
   );
 }
 const nodeTypes = { agent: Card };
-const fitOptions = {
-  padding: { top: 78, bottom: 55, x: 34 },
-  minZoom: 0.025,
-  maxZoom: 1.1,
-};
-const asNodes = (f: Flow): CardNode[] =>
-  f.steps.map((step) => ({
-    id: step.id,
-    position: step.position,
-    type: "agent",
-    data: { step },
-  }));
-const asEdges = (f: Flow): Edge[] =>
-  f.links.map(({ source, target, branch }) => ({
-    source,
-    target,
-    sourceHandle: branch,
-    id: source + "-" + target,
-  }));
 function Usage({
   metrics: m,
   flow,
@@ -375,236 +312,69 @@ function AuthGate() {
 }
 
 function Studio() {
-  const [nodes, setNodes, onNodesChange] = useNodesState(asNodes(example));
-  const [edges, setEdges, onEdgesChange] = useEdgesState(asEdges(example));
-  const [selection, setSelection] = useState(emptySelection);
-  const [reading, setReading] = useState(false);
-  const [task, setTask] = useState(example.task);
-  const [context, setContext] = useState("");
-  const [execution, setExecution] = useState<Flow["execution"]>();
-  const [active, select] = useState("n1");
-  const [overview, setOverview] = useState(false);
-  const [mode, setMode] = useState("loading");
-  const [catalog, setCatalog] = useState<Catalog>({ models: [] });
-  const [settings, setSettings] = useState<{ nodeId?: string }>();
-  const [busy, setBusy] = useState(false);
-  const [subscription, setSubscription] = useState<Subscription | null>(null);
-  const [waiting, setWaiting] = useState<Run | null>(null);
-  const [reconnecting, setReconnecting] = useState(false);
-  const [cancelling, setCancelling] = useState(false);
-  const [snapshot, setSnapshot] = useState(example);
-  const [savedRunId, setSavedRunId] = useState<string>();
-  const [lastMetrics, setLastMetrics] = useState<Run["metrics"]>();
-  const [resumed, setResumed] = useState<number | null>(null);
-  const [events, setEvents] = useState<RunEvent[]>([]);
   const [notice, say] = useState("");
-  const [menu, setMenu] = useState<{ id: string; x: number; y: number }>();
-  const [undo, setUndo] = useState<{
-    flow: Flow;
-    id: string;
-    message: string;
-    after: string;
-  }>();
-  const [history, setHistory] = useState<HistoryPage | null>(null);
   const [benchmarkOpen, setBenchmarkOpen] = useState(false);
-  const [paging, setPaging] = useState(false);
   const [tab, setTab] = useState<"config" | "result">("config");
   const { fitView, screenToFlowPosition } = useReactFlow();
-  const current = nodes.find((n) => n.id === active)?.data.step;
-  const flow: Flow = {
-    task,
-    context: context || undefined,
-    execution,
-    steps: nodes.map((n) => ({ ...n.data.step, position: n.position })),
-    links: edges.map(({ source, target, sourceHandle }) => ({
-      source,
-      target,
-      branch:
-        sourceHandle === "pass" || sourceHandle === "fail"
-          ? sourceHandle
-          : undefined,
-    })),
-  };
-  const locked = busy || reading || mode === "loading" || !!settings;
+
+  const repository = useRepositorySelection();
+  const { selection } = repository;
+  const models = useStudioModels();
+  const { mode, catalog, settings } = models;
+  const pages = useHistory();
+  const { page: history, paging } = pages;
+  const session = useRunSession({
+    selection,
+    mode,
+    catalog,
+    say,
+    onStart() {
+      pages.close();
+      setTab("result");
+    },
+  });
+  const { busy, subscription, events, snapshot, waiting, run } = session;
+  const locked = busy || repository.reading || mode === "loading" || !!settings;
+  const editor = useWorkflowEditor({
+    locked,
+    say,
+    configure: () => setTab("config"),
+    resetRun: session.reset,
+  });
+  const { flow, current, nodes, edges, menu, active, edit } = editor;
+  const { task, context, execution } = flow;
+  const picker = models.pickerFor(locked, editor.chooseModel);
   const displayed =
     tab === "result" && (busy || events.length) ? snapshot : flow;
-  const assigned = displayed.steps.filter((s) => usesModel(s, mode));
-  const mixed =
-    !!assigned.length &&
-    displayed.steps.some((s) => modelRole(s) && !usesModel(s, mode));
-  const picker: ModelPickerProps = {
-    catalog,
-    defaultMode: mode,
-    locked,
-    choose: (id, modelId) => {
-      select(id);
-      setTab("config");
-      assignModel(modelId, id);
-    },
-    add: (nodeId) => setSettings({ nodeId }),
-  };
-  function assignModel(modelId?: string, id?: string) {
-    setNodes((ns) =>
-      ns.map((n) =>
-        !modelRole(n.data.step) || (id && n.id !== id)
-          ? n
-          : { ...n, data: { step: { ...n.data.step, modelId } } },
-      ),
-    );
-  }
-  const fit = () => setTimeout(() => void fitView(fitOptions), 60);
-  function load(f: Flow) {
-    say("");
-    setWaiting(null);
-    setSavedRunId(undefined);
-    setResumed(null);
-    setNodes(asNodes(f));
-    setEdges(asEdges(f));
-    setTask(f.task);
-    setContext(f.context ?? "");
-    setExecution(f.execution);
-    select(f.steps[0].id);
-    setEvents([]);
-    setTab("config");
-    fit();
-  }
+  const { assigned, mixed } = modelUsage(displayed, mode);
+  const snapshotKey = useMemo(() => signature(snapshot), [snapshot]);
+  const matchesCanvas = snapshotKey === editor.fingerprint;
+  const positions = new Map(nodes.map((n) => [n.id, n.position]));
+
   useEffect(() => {
-    Promise.all([getDraft(), getModels()])
-      .then(async ([data, models]) => {
-        setCatalog(models);
-        load(data.flow);
-        let task: Run | null;
-        try {
-          task = await getRun();
-          if (!task) {
-            let previous: string | null = null;
-            try {
-              previous = sessionStorage.getItem(watchKey);
-            } catch {
-              /* optional */
-            }
-            if (previous) task = await getRun(previous);
-          }
-        } finally {
-          setMode(data.mode);
-        }
-        if (task) return attach(task);
-      })
-      .catch((e) =>
-        say(
-          e instanceof TypeError
-            ? "无法连接后端，请确认 API 已启动后刷新"
-            : e.message,
-        ),
-      );
-  }, []);
-  const explainConnection: OnConnectEnd = (
-    _,
-    { fromHandle, toHandle, isValid },
-  ) => {
-    if (
-      isValid ||
-      !fromHandle ||
-      !toHandle ||
-      fromHandle.type === toHandle.type
-    )
-      return;
-    const [source, target] =
-      fromHandle.type === "source"
-        ? [fromHandle, toHandle]
-        : [toHandle, fromHandle];
-    const issue = connectionIssue(edges, {
-      source: source.nodeId,
-      target: target.nodeId,
-    });
-    if (issue) say(issue);
-  };
-  function edit(fields: Partial<Step>) {
-    setNodes((ns) =>
-      ns.map((n) =>
-        n.id !== active
-          ? n
-          : { ...n, data: { step: { ...n.data.step, ...fields } } },
-      ),
-    );
-  }
-  function signature(f: Flow) {
-    // Server validation and the canvas may serialize the same fields in different orders.
-    return JSON.stringify(f, (_, value) =>
-      value && typeof value === "object" && !Array.isArray(value)
-        ? Object.fromEntries(
-            Object.keys(value)
-              .sort()
-              .map((key) => [key, value[key]]),
-          )
-        : value,
-    );
-  }
-  function changeCanvas(next: Flow, id: string, message: string) {
-    setUndo({ flow, id: active, message, after: signature(next) });
-    setMenu(undefined);
-    setNodes(asNodes(next));
-    setEdges(asEdges(next));
-    select(id);
-    setTab("config");
-    say(message);
-    fit();
-  }
-  function removeCurrent() {
-    if (locked || nodes.length <= 1) return;
-    const next = deleteStep(flow, active);
-    changeCanvas(next, next.steps[0].id, "已删除节点和相关连线");
-  }
-  function arrange() {
-    const next = layoutFlow(flow);
-    if (signature(next) === signature(flow)) return fit();
-    changeCanvas(next, active, "已按依赖关系重新布局");
-  }
-  function insert(block: Flow) {
-    const next = insertTemplate(flow, block);
-    setNodes(asNodes(next));
-    setEdges(asEdges(next));
-    select(next.steps[flow.steps.length].id);
-    setTab("config");
-    say(
-      "已插入 " +
-        block.steps.length +
-        " 个节点，内部连线已保留。可自行连接到原流程。",
-    );
-    fit();
-  }
-  function add(role: Role, drop?: Step["position"]) {
-    if (locked) return;
-    const local = role === "static";
-    if (local && flow.steps.some((s) => s.role === "static"))
-      return say("画布已有静态检查节点");
-    const target =
-      flow.steps.find((s) => s.role === "review") ?? current ?? flow.steps[0];
-    const position = local
-      ? {
-          x: Math.max(...nodes.map((n) => n.position.x)) + 310,
-          y: target.position.y - 175,
-        }
-      : {
-          x: 180,
-          y: Math.max(0, ...nodes.map((n) => n.position.y)) + 185,
-        };
-    const step = createStep(role, drop ?? position);
-    const { id } = step;
-    setNodes((ns) => [...ns, ...asNodes({ steps: [step], links: [], task })]);
-    if (local) {
-      setEdges((es) =>
-        addEdge(
-          { source: id, target: target.id, id: id + "-" + target.id },
-          es,
-        ),
-      );
-      say("静态检查已连接到「" + target.label + "」");
+    let disposed = false;
+    async function initialize() {
+      const [draft, catalog] = await Promise.all([getDraft(), getModels()]);
+      if (disposed) return;
+      models.setCatalog(catalog);
+      editor.load(draft.flow);
+      const watched = await findWatchedRun().finally(() => {
+        if (!disposed) models.setMode(draft.mode);
+      });
+      if (!disposed && watched) await session.attach(watched);
     }
-    select(id);
-    setTab("config");
-    if (!drop) fit();
-  }
+    initialize().catch((error) => {
+      if (!disposed)
+        say(
+          error instanceof TypeError
+            ? "无法连接后端，请确认 API 已启动后刷新"
+            : error.message,
+        );
+    });
+    return () => {
+      disposed = true;
+    };
+  }, []);
   async function perform(action: () => Promise<void>) {
     say("");
     try {
@@ -613,238 +383,12 @@ function Studio() {
       say((e as Error).message);
     }
   }
-  async function showPage(cursors: string[]) {
-    setPaging(true);
-    try {
-      const page = await getHistory(cursors.at(-1));
-      setHistory((current) =>
-        current === history ? { ...page, cursors } : current,
-      );
-    } finally {
-      setPaging(false);
-    }
-  }
-  async function run(
-    prior?: Run,
-    decision?: Approval,
-    forkAt?: number,
-    outputOverride?: OutputOverride,
-    project?: Flow,
-  ) {
-    const target = prior?.flow ?? project ?? flow;
-    validateGraph(target);
-    if (prior && decision?.choice === "reject") {
-      return observe(
-        target,
-        prior.events.filter(persistedProgress),
-        true,
-        (emit, hooks) =>
-          resumeFlow(
-            prior.id,
-            prior.checkpoint!.attempt,
-            emit,
-            undefined,
-            hooks,
-            prior.checkpoint!.index!.revision,
-            { ...decision, nodeId: pendingApproval(prior)!.id },
-          ),
-      );
-    }
-    const selected =
-      forkAt && prior?.checkpoint?.index?.sourceHash && !prior.checkpoint.files
-        ? selection.files
-        : prior
-          ? (prior.checkpoint?.files ?? []).map(({ path, digest }) => {
-              const file = selection.files.find(
-                (f) => f.path === path && f.digest === digest,
-              );
-              if (!file) throw Error("请先在配置中重新勾选原版本文件 " + path);
-              return file;
-            })
-          : selection.files;
-    const files = selected.map(({ path, text }) => ({ path, text }));
-    if (!files.length && target.steps.some((s) => s.role === "static"))
-      throw Error("静态检查需要先选择审查文件");
-    const destinations = target.steps
-      .filter((step) => usesModel(step, mode))
-      .map((step) => {
-        if (!step.modelId) return catalog.defaultModel ?? "环境模型";
-        const profile = catalog.models.find((p) => p.id === step.modelId);
-        if (!profile) {
-          if (prior && reusable(target, step.id, prior.events))
-            return "已完成节点（复用）";
-          throw Error("「" + step.label + "」的模型已删除，请重新选择");
-        }
-        return (
-          profile.name +
-          " · " +
-          profile.model +
-          " · " +
-          new URL(profile.baseUrl).host
-        );
-      });
-    const review = files.length
-      ? { files, allowModel: destinations.length > 0 }
-      : undefined;
-    if (
-      review?.allowModel &&
-      !confirm(
-        "本次运行的普通审查角色会向模型发送以下文件全文。结构化节点和条件节点只接收任务、上下文和上游数据，可能包含代码片段。静态检查在本地运行。模型输出将保存到本地历史。请确认有权分享并已检查敏感信息。\n\n" +
-          [...new Set(destinations)].join("\n") +
-          "\n\n" +
-          files.map((f) => f.path).join("\n"),
-      )
-    )
-      return;
-    if (prior && forkAt) {
-      return observe(target, [], false, (emit, hooks) =>
-        forkFlow(
-          prior.id,
-          prior.checkpoint!.index!.revision,
-          forkAt,
-          emit,
-          review,
-          hooks,
-        ),
-      );
-    }
-    const reused = prior?.events.filter(persistedProgress) ?? [];
-    return observe(target, reused, prior !== undefined, (emit, hooks) =>
-      prior
-        ? resumeFlow(
-            prior.id,
-            prior.checkpoint!.attempt,
-            emit,
-            review,
-            hooks,
-            prior.checkpoint!.index?.revision,
-            decision
-              ? { ...decision, nodeId: pendingApproval(prior)!.id }
-              : undefined,
-            outputOverride,
-          )
-        : runFlow(target, emit, review, hooks),
-    );
-  }
-  async function reconnect(id: string) {
-    setBusy(true);
-    try {
-      const task = await getRun(id);
-      if (task) await attach(task);
-    } finally {
-      setBusy(false);
-    }
-  }
-  function attach(task: Run) {
-    const attempt = task.checkpoint?.attempt ?? 1;
-    // Seed earlier committed nodes and subtask details. GET replays this attempt.
-    const reused = task.events
-      .slice(0, attemptStart(task.events, attempt))
-      .filter(persistedProgress);
-    const sub = { runId: task.id, attempt };
-    setSubscription(sub);
-    return observe(task.flow, reused, attempt > 1, (emit, hooks) =>
-      watchRun(sub, emit, hooks),
-    );
-  }
-  async function observe(
-    target: Flow,
-    reused: RunEvent[],
-    resume: boolean,
-    connect: (emit: (e: RunEvent) => void, hooks: StreamHooks) => Promise<void>,
-  ) {
-    setHistory(null);
-    setSavedRunId(undefined);
-    setResumed(
-      resume
-        ? new Set(reused.filter((e) => e.type === "done").map((e) => e.id)).size
-        : null,
-    );
-    setSnapshot(target);
-    setLastMetrics(undefined);
-    setBusy(true);
-    setReconnecting(false);
-    setCancelling(false);
-    setTab("result");
-    setEvents(reused);
-    let failedReview = rejected(reused);
-    let paused = false,
-      denied = false;
-    function emit(e: RunEvent) {
-      if (e.type === "pause") paused = true;
-      if (e.approval?.choice === "reject") denied = true;
-      if (e.branch === "fail") failedReview = true;
-      setEvents((prev) => [...prev, e]);
-      if (e.type === "finish") say("执行已完成 · 正在保存运行记录");
-    }
-    let observedId: string | undefined;
-    let executionFailed = false;
-    try {
-      await connect(emit, {
-        onConnection(sub, retrying) {
-          setWaiting(null);
-          observedId = sub.runId;
-          setSubscription(sub);
-          setReconnecting(retrying);
-          rememberWatch(sub.runId);
-        },
-        onTerminal(failureStage) {
-          executionFailed = failureStage === "execution";
-          setSubscription(null);
-          if (!paused) rememberWatch();
-        },
-      });
-      setSavedRunId(observedId);
-      if (observedId && !paused) {
-        const finished = await getRun(observedId).catch(() => null);
-        setLastMetrics(finished?.metrics);
-      }
-      if (paused && observedId) {
-        const saved = await getRun(observedId);
-        setLastMetrics(saved?.metrics);
-        if (saved && pendingApproval(saved)) {
-          setWaiting(saved);
-          say("已暂停并保存 · 可在历史中审批");
-        } else say("该审批已更新，请查看历史");
-        return;
-      }
-      say(
-        denied
-          ? "审批已拒绝 · 运行已结束"
-          : failedReview
-            ? "验收未通过 · 已执行未通过分支并保存"
-            : resume
-              ? "续跑完成 · 已更新原记录"
-              : "运行完成 · 结果已存入历史",
-      );
-    } finally {
-      // A persisted execution failure still incurred cost, possibly on
-      // multiple parallel branches. Never show a stale record on save failure.
-      if (executionFailed && observedId) {
-        const failed = await getRun(observedId).catch(() => null);
-        if (failed?.events.at(-1)?.type === "error")
-          setLastMetrics(failed.metrics);
-      }
-      setBusy(false);
-      setReconnecting(false);
-      setCancelling(false);
-    }
-  }
-  async function cancel() {
-    if (!subscription) return;
-    setCancelling(true);
-    try {
-      await cancelRun(subscription);
-    } catch (error) {
-      setCancelling(false);
-      throw error;
-    }
-  }
+
   function results(
     f: Flow,
     list: RunEvent[],
     running = false,
-    runId = savedRunId,
+    runId = session.savedRunId,
     runMode = mode,
     metrics?: Run["metrics"],
   ) {
@@ -967,8 +511,6 @@ function Studio() {
       );
     });
   }
-  const matchesCanvas = signature(snapshot) === signature(flow);
-  const positions = new Map(nodes.map((n) => [n.id, n.position]));
   return (
     <main>
       <header>
@@ -986,15 +528,12 @@ function Studio() {
           aria-label="模型设置"
           title="模型设置"
           disabled={locked}
-          onClick={() => setSettings({})}
+          onClick={() => models.open()}
         >
           <Settings2 />
           <span>模型设置</span>
         </button>
-        <button
-          disabled={locked || paging}
-          onClick={() => perform(() => showPage([]))}
-        >
+        <button disabled={locked || paging} onClick={() => perform(pages.open)}>
           <History />
           历史
         </button>
@@ -1030,17 +569,17 @@ function Studio() {
         {busy && subscription ? (
           <button
             className="cancel"
-            disabled={cancelling}
-            onClick={() => perform(cancel)}
+            disabled={session.cancelling}
+            onClick={() => perform(session.cancel)}
           >
-            {cancelling ? <Loader className="spin" /> : <CircleStop />}
-            {cancelling ? "正在取消" : "取消运行"}
+            {session.cancelling ? <Loader className="spin" /> : <CircleStop />}
+            {session.cancelling ? "正在取消" : "取消运行"}
           </button>
         ) : !busy && subscription ? (
           <button
             className="primary"
             disabled={locked}
-            onClick={() => perform(() => reconnect(subscription.runId))}
+            onClick={() => perform(() => session.reconnect(subscription.runId))}
           >
             <RotateCcw />
             重新连接
@@ -1049,7 +588,7 @@ function Studio() {
           <button
             className="primary"
             disabled={locked}
-            onClick={() => perform(run)}
+            onClick={() => perform(() => run({ project: flow }))}
           >
             {busy ? <Loader className="spin" /> : <Play fill="currentColor" />}
             {busy
@@ -1065,14 +604,14 @@ function Studio() {
           <Library
             flow={flow}
             locked={locked}
-            add={add}
-            insert={insert}
-            replace={load}
-            arrange={arrange}
+            add={editor.add}
+            insert={editor.insert}
+            replace={editor.load}
+            arrange={editor.arrange}
           />
           <ReactFlow<CardNode>
-            className={overview ? "overview" : undefined}
-            onMove={(_, viewport) => setOverview(viewport.zoom < 0.75)}
+            className={editor.overview ? "overview" : undefined}
+            onMove={(_, viewport) => editor.setOverview(viewport.zoom < 0.75)}
             onDragOver={(event) => {
               if (locked || !event.dataTransfer.types.includes(dragType))
                 return;
@@ -1087,7 +626,7 @@ function Studio() {
                 x: event.clientX,
                 y: event.clientY,
               });
-              add(role as Role, {
+              editor.add(role as Role, {
                 x: x - 125,
                 y:
                   y -
@@ -1133,8 +672,8 @@ function Studio() {
               };
             })}
             nodeTypes={nodeTypes}
-            onNodesChange={onNodesChange}
-            onEdgesChange={onEdgesChange}
+            onNodesChange={editor.onNodesChange}
+            onEdgesChange={editor.onEdgesChange}
             nodesDraggable={!locked}
             nodesConnectable={!locked}
             onBeforeDelete={async ({ nodes: removed }) =>
@@ -1143,22 +682,12 @@ function Studio() {
             deleteKeyCode={locked || menu ? null : ["Backspace", "Delete"]}
             onNodeContextMenu={(e, n) => {
               e.preventDefault();
-              if (locked) return;
-              select(n.id);
-              setTab("config");
-              setNodes((ns) =>
-                ns.map((x) => ({ ...x, selected: x.id === n.id })),
-              );
-              setMenu({ id: n.id, x: e.clientX, y: e.clientY });
+              editor.openMenu(n.id, e.clientX, e.clientY);
             }}
-            onNodeDragStop={(_, n) => {
-              select(n.id);
-              setTab("config");
-            }}
-            onNodeClick={(_, n) => {
-              select(n.id);
-              if (!busy) setTab("config");
-            }}
+            onNodeDragStop={(_, n) => editor.focus(n.id)}
+            onNodeClick={(_, n) =>
+              busy ? editor.select(n.id) : editor.focus(n.id)
+            }
             onNodeDoubleClick={(_, n) =>
               void fitView({
                 nodes: [{ id: n.id }],
@@ -1169,11 +698,9 @@ function Studio() {
             onConnectStart={() => say("")}
             onClickConnectStart={() => say("")}
             isValidConnection={(c) => !connectionIssue(edges, c)}
-            onConnectEnd={explainConnection}
-            onClickConnectEnd={explainConnection}
-            onConnect={(c) =>
-              setEdges((es) => (connectionIssue(es, c) ? es : addEdge(c, es)))
-            }
+            onConnectEnd={editor.explainConnection}
+            onClickConnectEnd={editor.explainConnection}
+            onConnect={editor.connect}
             fitView
             fitViewOptions={fitOptions}
             minZoom={fitOptions.minZoom}
@@ -1245,22 +772,11 @@ function Studio() {
                   locked={locked || !!subscription}
                   hasFiles={!!selection.files.length}
                   apply={(next, start) => {
-                    load(next);
-                    if (start) {
-                      setUndo(undefined);
-                      void perform(() =>
-                        run(undefined, undefined, undefined, undefined, next),
-                      );
-                    } else {
-                      const message = "已生成全栈画布，可继续修改节点";
-                      setUndo({
-                        flow,
-                        id: active,
-                        message,
-                        after: signature(next),
-                      });
-                      say(message);
-                    }
+                    editor.load(
+                      next,
+                      start ? undefined : "已生成全栈画布，可继续修改节点",
+                    );
+                    if (start) void perform(() => run({ project: next }));
                   }}
                 />
                 <textarea
@@ -1268,7 +784,7 @@ function Studio() {
                   disabled={locked}
                   rows={4}
                   value={task}
-                  onChange={(e) => setTask(e.target.value)}
+                  onChange={(e) => editor.setTask(e.target.value)}
                 />
                 <p>
                   {!hasModelSteps(flow)
@@ -1285,7 +801,7 @@ function Studio() {
                   value={execution ?? {}}
                   locked={locked}
                   change={(patch) =>
-                    setExecution((current) => ({ ...current, ...patch }))
+                    editor.setExecution((current) => ({ ...current, ...patch }))
                   }
                 />
                 <ExecutionPanel
@@ -1297,7 +813,7 @@ function Studio() {
                   value={execution}
                   defaultMs={catalog.defaultCallMs}
                   locked={locked}
-                  update={setExecution}
+                  update={editor.setExecution}
                 />
                 <details className="shared-notes">
                   <summary>
@@ -1308,17 +824,17 @@ function Studio() {
                     rows={4}
                     disabled={locked}
                     placeholder="填写接口约定、业务规则或验收标准。请勿填写密钥。"
-                    value={context}
-                    onChange={(e) => setContext(e.target.value)}
+                    value={context ?? ""}
+                    onChange={(e) => editor.setContext(e.target.value)}
                   />
                   <p>所有模型角色均可读取，随草稿和运行记录保存。</p>
                 </details>
                 <RepositoryPicker
                   selection={selection}
-                  onChange={setSelection}
+                  onChange={repository.onChange}
                   locked={locked}
                   report={say}
-                  onReading={setReading}
+                  onReading={repository.onReading}
                 />
                 <hr />
                 {current ? (
@@ -1329,7 +845,7 @@ function Studio() {
                         disabled={locked || nodes.length === 1}
                         title="删除节点"
                         aria-label="删除节点"
-                        onClick={removeCurrent}
+                        onClick={editor.removeCurrent}
                       >
                         <Trash2 />
                       </button>
@@ -1426,7 +942,7 @@ function Studio() {
                             <span>节点模型</span>
                             <button
                               disabled={locked}
-                              onClick={() => setSettings({})}
+                              onClick={() => models.open()}
                             >
                               管理模型
                             </button>
@@ -1440,7 +956,7 @@ function Studio() {
                               className="apply-model"
                               disabled={locked}
                               onClick={() => {
-                                assignModel(current.modelId);
+                                editor.assignModel(current.modelId);
                                 say(
                                   "已应用到全部角色节点。点击保存可保留选择。",
                                 );
@@ -1486,19 +1002,19 @@ function Studio() {
               <>
                 {subscription && (
                   <p role="status" className="connection">
-                    {cancelling
+                    {session.cancelling
                       ? "已请求取消，等待服务确认"
-                      : reconnecting
+                      : session.reconnecting
                         ? "连接中断，正在补回进度…"
                         : busy
                           ? "运行中 · 关闭页面后任务仍会继续"
                           : "连接已断开，任务可能仍在运行"}
                   </p>
                 )}
-                {(resumed !== null || !matchesCanvas) && (
+                {(session.resumed !== null || !matchesCanvas) && (
                   <p className="resume-context">
-                    {resumed !== null
-                      ? "按历史快照续跑 · 复用 " + resumed + " 个节点"
+                    {session.resumed !== null
+                      ? "按历史快照续跑 · 复用 " + session.resumed + " 个节点"
                       : "本次运行需求"}
                     <br />
                     {snapshot.task}
@@ -1525,21 +1041,32 @@ function Studio() {
                     key={waiting.id + waiting.checkpoint!.attempt}
                     run={waiting}
                     locked={locked}
-                    submit={(decision) => perform(() => run(waiting, decision))}
+                    submit={(decision) =>
+                      perform(() => run({ prior: waiting, decision }))
+                    }
                   />
                 )}
                 {declined(events) && (
                   <p className="verdict fail">审批已拒绝，后续任务未执行。</p>
                 )}
-                {lastMetrics && <Usage metrics={lastMetrics} flow={snapshot} />}
-                {savedRunId && !busy && (
+                {session.lastMetrics && (
+                  <Usage metrics={session.lastMetrics} flow={snapshot} />
+                )}
+                {session.savedRunId && !busy && (
                   <ProjectExport
                     flow={snapshot}
                     events={events}
-                    runId={savedRunId}
+                    runId={session.savedRunId}
                   />
                 )}
-                {results(snapshot, events, busy, savedRunId, mode, lastMetrics)}
+                {results(
+                  snapshot,
+                  events,
+                  busy,
+                  session.savedRunId,
+                  mode,
+                  session.lastMetrics,
+                )}
                 {!busy && events.at(-1)?.type === "error" && (
                   <p>
                     {events.at(-1)?.text}
@@ -1559,14 +1086,8 @@ function Studio() {
           catalog={catalog}
           steps={flow.steps}
           target={flow.steps.find((s) => s.id === settings.nodeId)}
-          close={() => setSettings(undefined)}
-          onChange={(next, id) => {
-            setCatalog(next);
-            if (id && settings.nodeId) {
-              picker.choose(settings.nodeId, id);
-              setSettings(undefined);
-            }
-          }}
+          close={models.close}
+          onChange={(next, id) => models.update(next, editor.chooseModel, id)}
         />
       )}
       {menu && current && menu.id === current.id && !locked && (
@@ -1574,29 +1095,15 @@ function Studio() {
           point={menu}
           node={current}
           flow={flow}
-          close={() => setMenu(undefined)}
-          remove={removeCurrent}
-          apply={(next, id, name) =>
-            changeCanvas(next, id, "已替换为「" + name + "」")
-          }
+          close={editor.closeMenu}
+          remove={editor.removeCurrent}
+          apply={editor.replaceNode}
         />
       )}
-      {notice &&
-      undo &&
-      undo.message === notice &&
-      undo.after === signature(flow) &&
-      !locked ? (
+      {notice && editor.canUndo(notice) ? (
         <div className="toast edit-toast">
           {notice}
-          <button
-            onClick={() => {
-              load(undo.flow);
-              select(undo.id);
-              setUndo(undefined);
-            }}
-          >
-            撤销
-          </button>
+          <button onClick={editor.restore}>撤销</button>
           <button aria-label="关闭提示" onClick={() => say("")}>
             <X />
           </button>
@@ -1610,14 +1117,14 @@ function Studio() {
         )
       )}
       {history && (
-        <div className="mask" onClick={() => setHistory(null)}>
+        <div className="mask" onClick={pages.close}>
           <article
             key={history.cursors.length}
             onClick={(e) => e.stopPropagation()}
           >
             <div className="line">
               <h3>运行历史 · 第 {history.cursors.length + 1} 页</h3>
-              <button onClick={() => setHistory(null)}>
+              <button onClick={pages.close}>
                 <X />
                 关闭
               </button>
@@ -1644,13 +1151,15 @@ function Studio() {
                   <ApprovalPanel
                     run={r}
                     locked={locked || paging}
-                    submit={(decision) => perform(() => run(r, decision))}
+                    submit={(decision) =>
+                      perform(() => run({ prior: r, decision }))
+                    }
                   />
                 )}
                 <Versions
                   run={r}
                   locked={locked || paging}
-                  fork={(seq) => perform(() => run(r, undefined, seq))}
+                  fork={(seq) => perform(() => run({ prior: r, forkAt: seq }))}
                 />
                 {canResume(r) && (
                   <div className="resume-context">
@@ -1682,7 +1191,9 @@ function Studio() {
                         canvas={flow}
                         locked={locked || paging}
                         submit={(override) =>
-                          perform(() => run(r, undefined, undefined, override))
+                          perform(() =>
+                            run({ prior: r, outputOverride: override }),
+                          )
                         }
                       />
                     )}
@@ -1707,17 +1218,13 @@ function Studio() {
               <div className="line pagination">
                 <button
                   disabled={paging || !history.cursors.length}
-                  onClick={() =>
-                    perform(() => showPage(history.cursors.slice(0, -1)))
-                  }
+                  onClick={() => perform(pages.previous)}
                 >
                   上一页
                 </button>
                 <button
                   disabled={paging || !history.next}
-                  onClick={() =>
-                    perform(() => showPage([...history.cursors, history.next!]))
-                  }
+                  onClick={() => perform(pages.next)}
                 >
                   下一页
                 </button>

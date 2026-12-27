@@ -371,6 +371,35 @@ try {
   await page.getByText("上一页").click();
   await page.getByText("运行历史 · 第 1 页").waitFor();
   assert.equal(await page.locator("article > details").count(), 10);
+
+  // A late page must not replace history opened again after closing the dialog.
+  const delayedPage = Promise.withResolvers();
+  const isOlderPage = /\/api\/runs\?before=/;
+  await page.route(
+    isOlderPage,
+    async (route) => {
+      await delayedPage.promise;
+      await route.continue();
+    },
+    { times: 1 },
+  );
+  const olderPage = page.waitForRequest(isOlderPage);
+  await page.getByText("下一页").click();
+  await olderPage;
+  await page.getByText("关闭", { exact: true }).click();
+  await page.getByText("历史", { exact: true }).click();
+  await page.getByText("运行历史 · 第 1 页").waitFor();
+  const olderResponse = page.waitForResponse(isOlderPage);
+  delayedPage.resolve();
+  await (await olderResponse).finished();
+  await page.evaluate(
+    () =>
+      new Promise((resolve) =>
+        requestAnimationFrame(() => requestAnimationFrame(resolve)),
+      ),
+  );
+  assert.equal(await page.locator("article > details").count(), 10);
+  assert.ok(await page.getByText("上一页").isDisabled());
   await page.getByText("关闭", { exact: true }).click();
 
   const simulated = crypto.randomUUID();
