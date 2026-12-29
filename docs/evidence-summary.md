@@ -113,3 +113,4 @@ DEVFLOW_TEST_VERIFY=1 node --import tsx --test server/benchmark-acceptance.test.
 - 业务验收是固定 HTTP 断言，不覆盖完整 UI 操作、安全性和并发压力；浏览器只检查首页渲染。
 - 审查评测每列 2–3 次运行，只做 AI 复核，**没有人工抽检**；表中「0/34 指认误报」仅指 AI 复核口径。
 - 所有费用都是按本地价表估算，不等同服务商账单；缓存命中 Token 与未确认预留分别列示。
+- 编排本身值不值，另有单独对照：[编排 vs 单次调用](orchestration-ablation.md)。B01 各 2 次，编排 2/2、单次调用 1/2，按每次成功折算的期望成本基本相同（¥0.73 对 ¥0.77）。

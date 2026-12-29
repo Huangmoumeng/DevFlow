@@ -34,6 +34,7 @@ export type Config = {
   preset: typeof baseline;
   variant?: Variant;
   variantHash?: string;
+  solo?: boolean;
   environment: ReturnType<typeof provenance>;
   budgets: { at: string; limit: number }[];
 };

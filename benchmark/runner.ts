@@ -8,6 +8,7 @@ import { homedir } from "node:os";
 import { DatabaseSync } from "node:sqlite";
 import { modelReader } from "../server/models.ts";
 import { execute, modelAgent, type Agent } from "../server/engine.ts";
+import { soloAgent } from "./solo.ts";
 import { ExecutionFailure } from "../server/failures.ts";
 import { workflowBudget, type Reserve } from "../server/budget.ts";
 import { verifyProject } from "../server/verification.ts";
@@ -45,6 +46,7 @@ export type Options = {
   resume?: string;
   verify?: boolean;
   variant?: Variant;
+  solo?: boolean;
   dataDir?: string;
   stopAfter?: number;
   signal?: AbortSignal;
@@ -206,6 +208,7 @@ async function trial(
   env: NodeJS.ProcessEnv | undefined,
   signal: AbortSignal,
   log: (s: string) => void,
+  solo: boolean,
 ) {
   const began = performance.now(),
     previous = job.durationMs;
@@ -231,8 +234,14 @@ async function trial(
   };
   const reserve = ledger(rates, prior, job, persist);
   const flow = item.flow;
+  // 单次调用对照臂只有一次生成机会，不进入返工循环。
+  if (solo)
+    for (const step of flow.steps)
+      if (step.role === "condition") step.maxRevisions = 0;
   const agent = env
-    ? modelAgent(env, undefined, undefined, { ...flow.execution, reserve })
+    ? solo
+      ? soloAgent(env, { ...flow.execution, reserve })
+      : modelAgent(env, undefined, undefined, { ...flow.execution, reserve })
     : stub(item, reserve, config.variant);
   const emit = (event: RunEvent) => {
     if (closed) return;
@@ -360,7 +369,8 @@ export async function benchmark(o: Options) {
     (o.selection !== undefined ||
       o.repeat !== undefined ||
       o.verify !== undefined ||
-      o.variant !== undefined)
+      o.variant !== undefined ||
+      o.solo !== undefined)
   )
     throw new BenchError("续跑不能改变需求、次数或验证模式");
   for (const n of [o.repeat, o.stopAfter])
@@ -395,6 +405,7 @@ export async function benchmark(o: Options) {
         environment,
         preset,
         ...(variant && { variant, variantHash: hash({ baseline, variant }) }),
+        ...(o.solo && { solo: true }),
         cases: fresh,
         repeat: o.repeat ?? 1,
         budgets: [{ at: now(), limit: o.budget ?? 5 }],
@@ -446,6 +457,7 @@ export async function benchmark(o: Options) {
         c.repeat,
     );
     const signal = o.signal ?? new AbortController().signal;
+    const solo = o.resume ? Boolean(c.solo) : Boolean(o.solo);
     const ids = store.ids();
     let spent = store.export().occupiedCny,
       started = 0;
@@ -464,6 +476,7 @@ export async function benchmark(o: Options) {
         model.env,
         signal,
         log,
+        solo,
       );
       spent += account(job.charges).occupiedCny - old;
       log(

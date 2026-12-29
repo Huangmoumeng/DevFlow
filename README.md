@@ -45,12 +45,15 @@ flowchart LR
 | 仅 B04 补测后替换 | 5/5 | 5/5 | 4/5（34/35 组） | 5 | 27 | 675,909 | ¥3.80 | [五需求](docs/benchmark-live-five.md) |
 | 固定 stub 沙箱回归 | 15/15 | 15/15 | 15/15（105/105 组） | 15 | 60 | 190,107（模拟） | ¥0 | [stub](docs/benchmark-stub.md) |
 | 只读审查 live | — | — | 34/34 位置召回 | 12 文件 | 20 | 42,481 | ¥0.105 | [评测](docs/eval-live.md) |
+| 编排 vs 单次调用 | 4/4 | 2/2 vs 1/2 | 2/2 vs 1/2（14/14 vs 7/7 项） | 4 | 13 | 297,598 | ¥1.85 | [对照](docs/orchestration-ablation.md) |
 
 失败行保留：B02 库存编辑限制未通过（预期 HTTP 400，实际 200）；B04 首轮受本机待机影响超时，单独补测后 7/7 组通过。样本量小，仅有 AI 复核、未做人工抽检，结果不能外推到其他模型或需求。逐项口径、来源 SHA 与复现命令见[效果证据](docs/evidence-summary.md)。
 
+对照实验是部分证伪：单次调用成功时业务分与编排相同、费用只有 26%，但 2 次里失败 1 次；按每次成功折算，两臂期望成本几乎相同（¥0.73 对 ¥0.77）。编排买到的是「失败可定位、可定向返工」，不是更省钱。详见[编排 vs 单次调用](docs/orchestration-ablation.md)。
+
 **文档**
 
-[使用手册](docs/user-manual.md) · [效果证据](docs/evidence-summary.md) · [设计取舍](docs/design-tradeoffs.md) · [收尾清单](docs/closeout-checklist.md) · [架构说明](docs/architecture.md) · [部署与冷备份](docs/deployment.md) · [P4.8 发布验收](docs/p4.8-acceptance.md) · [版本记录](CHANGELOG.md) · [LICENSE](LICENSE)
+[使用手册](docs/user-manual.md) · [效果证据](docs/evidence-summary.md) · [编排 vs 单次调用](docs/orchestration-ablation.md) · [设计取舍](docs/design-tradeoffs.md) · [收尾清单](docs/closeout-checklist.md) · [架构说明](docs/architecture.md) · [部署与冷备份](docs/deployment.md) · [P4.8 发布验收](docs/p4.8-acceptance.md) · [版本记录](CHANGELOG.md) · [LICENSE](LICENSE)
 
 **边界**
 

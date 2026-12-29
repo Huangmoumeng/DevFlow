@@ -4,9 +4,9 @@ import { benchmark, defaultDir } from "../benchmark/runner.ts";
 import { suite, BenchError } from "../benchmark/suite.ts";
 const usage = `npm run bench -- [--case B01,B02|all] [--repeat N] [--budget CNY] [--stop-after N] [--verify]
 npm run bench -- --resume <experimentId> [--budget CNY]
-npm run bench -- --mode live --model <profile> --budget CNY [--verify]
+npm run bench -- --mode live --model <profile> --budget CNY [--verify] [--solo]
 npm run bench -- --list
-默认 stub，仅模拟费用，默认不含留出集。--verify 在真实沙箱运行项目并验收业务 API。真实续跑必须再次指定 --mode live 和 --model。`;
+默认 stub，仅模拟费用，默认不含留出集。--verify 在真实沙箱运行项目并验收业务 API。--solo 改用单次调用对照臂（前后端合并成一次请求）。真实续跑必须再次指定 --mode live 和 --model。`;
 async function main() {
   const s = { type: "string" },
     b = { type: "boolean" };
@@ -21,6 +21,7 @@ async function main() {
       budget: s,
       resume: s,
       verify: b,
+      solo: b,
       "stop-after": s,
     },
   });
@@ -49,6 +50,7 @@ async function main() {
       budget: v.budget === undefined ? undefined : Number(v.budget),
       resume: v.resume,
       verify: v.verify,
+      solo: v.solo,
       stopAfter:
         v["stop-after"] === undefined ? undefined : Number(v["stop-after"]),
       signal: controller.signal,
