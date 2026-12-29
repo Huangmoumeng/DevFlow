@@ -39,6 +39,8 @@ const requiredPrefixes = [
   "benchmark-center-",
   "model-settings-",
   "node-menu-",
+  "project-dialog-",
+  "patch-dialog-",
 ];
 for (const prefix of requiredPrefixes)
   assert.ok(
@@ -62,6 +64,8 @@ for (const stale of [
 const allBytes = await Promise.all(
   js.map(async (name) => (await stat(join(assets, name))).size),
 );
+for (const [i, bytes] of allBytes.entries())
+  assert.ok(bytes <= 500_000, `oversized chunk ${js[i]}: ${bytes}`);
 const result = {
   entry: entryName,
   entryBytes: entry.length,

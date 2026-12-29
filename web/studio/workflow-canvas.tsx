@@ -1,3 +1,5 @@
+import { useMemo } from "react";
+import { createCanvasProjection } from "./canvas-projection";
 import { ArrowDown, Check, CircleX, Loader } from "lucide-react";
 import {
   ReactFlow,
@@ -9,12 +11,7 @@ import {
   useReactFlow,
   type NodeProps,
 } from "@xyflow/react";
-import {
-  connectionIssue,
-  modelRole,
-  nodeStatus,
-  type RunEvent,
-} from "../../shared/flow";
+import { modelRole, nodeStatus, type RunEvent } from "../../shared/flow";
 import { nodePresets, type Role } from "../../shared/templates";
 import { Library, icons, dragType } from "../library";
 import { ModelPicker, type ModelPickerProps } from "../models";
@@ -129,7 +126,32 @@ export function WorkflowCanvas({
   const { flow, nodes, edges, active, menu } = editor;
   const { locked } = picker;
   const { fitView, screenToFlowPosition } = useReactFlow();
-  const positions = new Map(nodes.map((n) => [n.id, n.position]));
+  const view = useMemo(createCanvasProjection, []);
+  const cards = useMemo(
+    () =>
+      nodes.map((n) =>
+        view.card(
+          n,
+          picker,
+          n.id === active,
+          progress ? nodeStatus(progress, n.id, busy) : undefined,
+        ),
+      ),
+    [view, nodes, picker, active, progress, busy],
+  );
+  const animated = busy && !!progress;
+  const lines = useMemo(() => {
+    const positions = new Map(nodes.map((n) => [n.id, n.position.y]));
+    return edges.map((edge) => {
+      const source = positions.get(edge.source),
+        target = positions.get(edge.target);
+      return view.line(
+        edge,
+        source !== undefined && target !== undefined && target - source > 280,
+        animated,
+      );
+    });
+  }, [view, nodes, edges, animated]);
   return (
     <section>
       <Library
@@ -165,37 +187,8 @@ export function WorkflowCanvas({
                 : 56),
           });
         }}
-        nodes={nodes.map((n) => ({
-          ...n,
-          data: {
-            ...n.data,
-            picker,
-            active: n.id === active,
-            status: progress ? nodeStatus(progress, n.id, busy) : undefined,
-          },
-        }))}
-        edges={edges.map((e) => {
-          const source = positions.get(e.source),
-            target = positions.get(e.target);
-          // For a short parallel branch keep the descent in its column
-          // and only turn towards the join just above the target.
-          const long = source && target && target.y - source.y > 280;
-          return {
-            ...e,
-            ...(long
-              ? {
-                  type: "smoothstep",
-                  pathOptions: {
-                    stepPosition: 1,
-                    offset: 24,
-                    borderRadius: 12,
-                  },
-                }
-              : {}),
-            className: e.sourceHandle ? "branch-" + e.sourceHandle : undefined,
-            animated: busy && !!progress,
-          };
-        })}
+        nodes={cards}
+        edges={lines}
         nodeTypes={nodeTypes}
         onNodesChange={editor.onNodesChange}
         onEdgesChange={editor.onEdgesChange}
@@ -222,7 +215,7 @@ export function WorkflowCanvas({
         }
         onConnectStart={clearNotice}
         onClickConnectStart={clearNotice}
-        isValidConnection={(c) => !connectionIssue(edges, c)}
+        isValidConnection={(c) => !editor.checkConnection(c)}
         onConnectEnd={editor.explainConnection}
         onClickConnectEnd={editor.explainConnection}
         onConnect={editor.connect}

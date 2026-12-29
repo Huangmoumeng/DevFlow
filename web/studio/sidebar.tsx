@@ -77,13 +77,7 @@ export function StudioSidebar({
         <div className="line">
           <h3>{tab === "config" ? "工作流需求" : "本次运行快照"}</h3>
           <span className="pill">
-            {mode === "loading"
-              ? "连接中"
-              : mixed
-                ? "混合模式"
-                : assigned.length
-                  ? "模型模式"
-                  : "演示模式"}
+            {mixed ? "混合模式" : assigned.length ? "模型模式" : "演示模式"}
           </span>
         </div>
         {tab === "config" ? (

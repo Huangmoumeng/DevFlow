@@ -49,6 +49,13 @@ try {
   });
   page.setDefaultTimeout(6000);
   const errors = [];
+  const chunks = new Set();
+  page.on("request", (req) => {
+    if (req.resourceType() === "script")
+      chunks.add(new URL(req.url()).pathname);
+  });
+  const requested = (name) =>
+    [...chunks].some((path) => path.startsWith("/assets/" + name + "-"));
   page.on("pageerror", (e) => errors.push(e.message));
   await page.goto(url);
   await page.getByText("演示模式").waitFor();
@@ -658,10 +665,12 @@ try {
     /2  .*TODO: test boundary/,
   );
   // Validate, invalidate the first approval, then download exactly the second diff.
+  assert.ok(!requested("patch-dialog"));
   await page.locator("aside .patch-action").first().click();
   const dialog = page.getByRole("dialog", { name: "补丁提案" });
   const editor = dialog.getByLabel("替换文本");
   assert.match(await editor.inputValue(), /TODO: test boundary/);
+  assert.ok(requested("patch-dialog"));
   const verify = dialog.getByRole("button", { name: "验证修改" });
   await editor.fill("  const = ;");
   await verify.click();
@@ -1153,8 +1162,10 @@ try {
   await preview.getByRole("button", { name: "frontend/src/App.tsx" }).click();
   assert.match(await preview.locator("pre").innerText(), /ContractTypes/);
   const zipReady = page.waitForEvent("download");
+  assert.ok(!requested("browser"));
   await preview.getByText("下载项目 ZIP").click();
   const zip = await zipReady;
+  assert.ok(requested("browser"));
   const sources = unzipSync(await readFile(await zip.path()));
   assert.match(strFromU8(sources["backend/src/index.ts"]), /node:sqlite/);
   assert.match(strFromU8(sources["shared/contracts.ts"]), /Task/);

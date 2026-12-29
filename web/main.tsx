@@ -1,37 +1,48 @@
-import { lazy, Suspense, useEffect, useState } from "react";
+import { useEffect, useState, type ComponentType } from "react";
 import { createRoot } from "react-dom/client";
 import { Workflow } from "lucide-react";
 import { LazyBoundary } from "./lazy-boundary";
 import "./style.css";
 
-const Studio = lazy(() =>
-  import("./studio/studio-shell").then(({ Studio }) => ({ default: Studio })),
-);
-
 function AuthGate() {
-  const [ready, setReady] = useState(false);
-  const [authenticated, setAuthenticated] = useState(false);
+  const [view, setView] = useState<
+    "checking" | "login" | "loading" | "failed" | ComponentType
+  >("checking");
   const [username, setUsername] = useState("");
   const [password, setPassword] = useState("");
   const [error, setError] = useState("");
+  // Keep a single loading view during the authenticated import. Mounting
+  // another Suspense fallback here can delay the first workspace commit.
+  async function loadStudio() {
+    setView("loading");
+    try {
+      const { Studio } = await import("./studio/studio-shell");
+      setView(() => Studio);
+    } catch {
+      setView("failed");
+    }
+  }
   useEffect(() => {
     fetch("/api/auth/me", { cache: "no-store" })
       .then((res) => {
-        setAuthenticated(res.ok);
-        setReady(true);
+        if (res.ok) return loadStudio();
+        setView("login");
       })
       .catch(() => {
         setError("无法连接后端，请确认 API 已启动后刷新");
-        setReady(true);
+        setView("login");
       });
   }, []);
-  if (!ready)
+  if (view === "failed") throw new Error("Workspace unavailable");
+  if (view === "checking" || view === "loading")
     return (
       <main>
-        <p className="auth-panel">正在检查登录状态…</p>
+        <p className="auth-panel">
+          {view === "checking" ? "正在检查登录状态…" : "正在加载工作台…"}
+        </p>
       </main>
     );
-  if (!authenticated)
+  if (view === "login")
     return (
       <main>
         <form
@@ -51,7 +62,8 @@ function AuthGate() {
               setError(body?.error ?? "登录失败");
               return;
             }
-            setAuthenticated(true);
+            setPassword("");
+            await loadStudio();
           }}
         >
           <div className="brand">
@@ -80,19 +92,12 @@ function AuthGate() {
         </form>
       </main>
     );
-  return (
-    <LazyBoundary fullPage>
-      <Suspense
-        fallback={
-          <main>
-            <p className="auth-panel">正在加载工作台…</p>
-          </main>
-        }
-      >
-        <Studio />
-      </Suspense>
-    </LazyBoundary>
-  );
+  const Studio = view;
+  return <Studio />;
 }
 
-createRoot(document.getElementById("root")!).render(<AuthGate />);
+createRoot(document.getElementById("root")!).render(
+  <LazyBoundary>
+    <AuthGate />
+  </LazyBoundary>,
+);

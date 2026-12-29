@@ -6,6 +6,7 @@ import { mkdtemp, readFile, readdir, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { gzipSync } from "node:zlib";
+import express from "express";
 import { chromium } from "playwright-core";
 import { createApp } from "../dist/server/app.js";
 import { listenForTest, stopHttpServer } from "./test-server.ts";
@@ -36,13 +37,13 @@ async function codeSize() {
     const text = await read(path);
     result[path] = text.trimEnd().split("\n").length;
   }
-  // Count direct useState declarations, not nested components or custom hooks.
+  // Measure the workbench coordinator, excluding the provider and data loader.
   const sources = await readdir(join(root, "web"), { recursive: true });
   for (const file of sources.filter((name) => name.endsWith(".tsx"))) {
     const path = "web/" + file.replaceAll("\\", "/");
     const text = await read(path);
     const studio = text.match(
-      /^(?:export (?:default )?)?function Studio\([^]*?^\}/m,
+      /^(?:export (?:default )?)?function StudioWorkspace\([^]*?^\}/m,
     )?.[0];
     if (!studio) continue;
     result.studioLines = studio.split("\n").length;
@@ -52,7 +53,7 @@ async function codeSize() {
   }
   assert.ok(
     result.studioLines,
-    "Update the Studio measurement when renaming this component",
+    "Update the StudioWorkspace measurement when renaming this component",
   );
   return result;
 }
@@ -194,12 +195,27 @@ async function measureCanvas(browser, url, base, count) {
   };
 }
 
+const option = process.argv.indexOf("--web-dir");
+if (option >= 0)
+  assert.ok(
+    process.argv[option + 1] && !process.argv[option + 1].startsWith("--"),
+    "--web-dir requires a built frontend directory",
+  );
+const web =
+  option < 0 ? join(root, "dist/web") : resolve(process.argv[option + 1]);
+await readFile(join(web, "index.html"));
 const dir = await mkdtemp(join(tmpdir(), "devflow-baseline-"));
 const { app, close } = createApp({
   DEVFLOW_DATA_DIR: dir,
   DEVFLOW_VERIFY: "0",
 });
-const server = createServer(app);
+// Only serve the chosen static build. Missing assets must never fall back
+// to another frontend version. Both builds use the same disposable demo API.
+const site = express();
+site.use(express.static(web));
+const server = createServer((req, res) =>
+  req.url?.startsWith("/api/") ? app(req, res) : site(req, res),
+);
 let browser;
 try {
   const url = await listenForTest(server);
@@ -211,17 +227,21 @@ try {
   for (const n of [50, 100, 200])
     canvas.push(await measureCanvas(browser, url, flow, n));
   const result = {
+    webBuild: option < 0 ? "current" : "external",
     version: JSON.parse(await read("package.json")).version,
-    commit: execFileSync("git", ["rev-parse", "HEAD"], {
-      cwd: root,
-      encoding: "utf8",
-    }).trim(),
+    commit:
+      option >= 0
+        ? null
+        : execFileSync("git", ["rev-parse", "HEAD"], {
+            cwd: root,
+            encoding: "utf8",
+          }).trim(),
     platform: process.platform + "-" + process.arch,
     node: process.version,
     channel,
     browser: browser.version(),
     viewport,
-    code: await codeSize(),
+    code: option >= 0 ? {} : await codeSize(),
     startup: startupMetrics,
     canvas,
   };
@@ -233,7 +253,7 @@ try {
       "Baseline",
       base.commit.slice(0, 7),
       "Current",
-      result.commit.slice(0, 7),
+      result.commit?.slice(0, 7) ?? "external",
     );
     if (
       ["node", "channel", "browser", "platform"].some(

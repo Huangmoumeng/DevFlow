@@ -1,4 +1,4 @@
-import { useMemo, useState } from "react";
+import { useCallback, useMemo, useState } from "react";
 import {
   addEdge,
   useNodesState,
@@ -11,7 +11,7 @@ import {
 } from "@xyflow/react";
 import {
   connectionIssue,
-  example,
+  connectionValidator,
   modelRole,
   type nodeStatus,
   type Flow,
@@ -64,6 +64,7 @@ export function signature(f: Flow) {
 }
 
 type Options = {
+  initial: Flow;
   locked: boolean;
   say: (message: string) => void;
   configure: () => void;
@@ -71,17 +72,20 @@ type Options = {
 };
 
 export function useWorkflowEditor({
+  initial,
   locked,
   say,
   configure,
   resetRun,
 }: Options) {
-  const [nodes, setNodes, onNodesChange] = useNodesState(asNodes(example));
-  const [edges, setEdges, onEdgesChange] = useEdgesState(asEdges(example));
-  const [task, setTask] = useState(example.task);
-  const [context, setContext] = useState("");
-  const [execution, setExecution] = useState<Flow["execution"]>();
-  const [active, select] = useState("n1");
+  const initialNodes = useMemo(() => asNodes(initial), [initial]);
+  const initialEdges = useMemo(() => asEdges(initial), [initial]);
+  const [nodes, setNodes, onNodesChange] = useNodesState(initialNodes);
+  const [edges, setEdges, onEdgesChange] = useEdgesState(initialEdges);
+  const [task, setTask] = useState(initial.task);
+  const [context, setContext] = useState(initial.context ?? "");
+  const [execution, setExecution] = useState(initial.execution);
+  const [active, select] = useState(initial.steps[0].id);
   const [overview, setOverview] = useState(false);
   const [menu, setMenu] = useState<{ id: string; x: number; y: number }>();
   const [undo, setUndo] = useState<{
@@ -92,13 +96,10 @@ export function useWorkflowEditor({
   }>();
   const { fitView } = useReactFlow();
   const current = nodes.find((n) => n.id === active)?.data.step;
-  const flow = useMemo<Flow>(
-    () => ({
-      task,
-      context: context || undefined,
-      execution,
-      steps: nodes.map((n) => ({ ...n.data.step, position: n.position })),
-      links: edges.map(({ source, target, sourceHandle }) => ({
+  const checkConnection = useMemo(() => connectionValidator(edges), [edges]);
+  const links = useMemo<Flow["links"]>(
+    () =>
+      edges.map(({ source, target, sourceHandle }) => ({
         source,
         target,
         branch:
@@ -106,33 +107,64 @@ export function useWorkflowEditor({
             ? sourceHandle
             : undefined,
       })),
-    }),
-    [task, context, execution, nodes, edges],
+    [edges],
   );
-  const fingerprint = useMemo(() => signature(flow), [flow]);
-  function assignModel(modelId?: string, id?: string) {
-    setNodes((ns) =>
-      ns.map((n) =>
-        !modelRole(n.data.step) || (id && n.id !== id)
-          ? n
-          : { ...n, data: { step: { ...n.data.step, modelId } } },
+  const steps = useMemo(
+    () =>
+      nodes.map(({ data, position }) =>
+        position === data.step.position
+          ? data.step
+          : { ...data.step, position },
       ),
-    );
-  }
+    [nodes],
+  );
+  const flow = useMemo<Flow>(
+    () => ({ task, context: context || undefined, execution, steps, links }),
+    [task, context, execution, steps, links],
+  );
+  // Only serialize a graph when comparing a snapshot or an undo point.
+  const fingerprint = useMemo(() => {
+    let key: string | undefined;
+    return () => (key ??= signature(flow));
+  }, [flow]);
+  const assignModel = useCallback(
+    (modelId?: string, id?: string) => {
+      setNodes((ns) =>
+        ns.map((n) =>
+          !modelRole(n.data.step) ||
+          (id && n.id !== id) ||
+          n.data.step.modelId === modelId
+            ? n
+            : { ...n, data: { step: { ...n.data.step, modelId } } },
+        ),
+      );
+    },
+    [setNodes],
+  );
   const fit = () => setTimeout(() => void fitView(fitOptions), 60);
 
-  function focus(id: string) {
-    select(id);
-    configure();
-  }
-  function chooseModel(id: string, modelId?: string) {
-    focus(id);
-    assignModel(modelId, id);
-  }
+  const focus = useCallback(
+    (id: string) => {
+      select(id);
+      configure();
+    },
+    [configure],
+  );
+  const chooseModel = useCallback(
+    (id: string, modelId?: string) => {
+      focus(id);
+      assignModel(modelId, id);
+    },
+    [focus, assignModel],
+  );
   function openMenu(id: string, x: number, y: number) {
     if (locked) return;
     focus(id);
-    setNodes((ns) => ns.map((n) => ({ ...n, selected: n.id === id })));
+    setNodes((ns) =>
+      ns.map((n) =>
+        !!n.selected === (n.id === id) ? n : { ...n, selected: n.id === id },
+      ),
+    );
     setMenu({ id, x, y });
   }
 
@@ -152,7 +184,7 @@ export function useWorkflowEditor({
     fit();
   }
   function restore() {
-    if (!undo || undo.after !== fingerprint || locked) return;
+    if (locked || !undo || undo.after !== fingerprint()) return;
     load(undo.flow);
     select(undo.id);
   }
@@ -173,7 +205,7 @@ export function useWorkflowEditor({
       fromHandle.type === "source"
         ? [fromHandle, toHandle]
         : [toHandle, fromHandle];
-    const issue = connectionIssue(edges, {
+    const issue = checkConnection({
       source: source.nodeId,
       target: target.nodeId,
     });
@@ -204,7 +236,7 @@ export function useWorkflowEditor({
   }
   function arrange() {
     const next = layoutFlow(flow);
-    if (signature(next) === fingerprint) return fit();
+    if (signature(next) === fingerprint()) return fit();
     changeCanvas(next, active, "已按依赖关系重新布局");
   }
   function insert(block: Flow) {
@@ -270,6 +302,7 @@ export function useWorkflowEditor({
     openMenu,
     closeMenu: () => setMenu(undefined),
     connect,
+    checkConnection,
     explainConnection,
     chooseModel,
     assignModel,
@@ -282,7 +315,7 @@ export function useWorkflowEditor({
     replaceNode: (next: Flow, id: string, name: string) =>
       changeCanvas(next, id, "已替换为「" + name + "」"),
     canUndo: (notice: string) =>
-      !locked && undo?.message === notice && undo.after === fingerprint,
+      !locked && undo?.message === notice && undo.after === fingerprint(),
     restore,
   };
 }

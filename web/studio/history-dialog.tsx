@@ -10,7 +10,7 @@ import {
 import type { Catalog } from "../../shared/models";
 import type { SelectedFile } from "../repository";
 import { ApprovalPanel, Versions } from "../approval";
-import { ResumeButton } from "../output-limit";
+import { ResumeButton } from "../resume-button";
 import { RunResults } from "./run-results";
 import type { RunRequest } from "./run-request";
 import type { useHistory } from "./use-history";

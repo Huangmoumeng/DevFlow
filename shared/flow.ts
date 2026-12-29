@@ -746,21 +746,31 @@ export function validateGraph(flow: Flow) {
 // A new source → target closes a cycle exactly when target already reaches source.
 export function connectionIssue(
   links: Flow["links"],
-  { source, target }: Flow["links"][number],
+  candidate: Flow["links"][number],
 ) {
-  if (source === target) return "不能将节点连接到自身";
-  if (links.some((link) => link.source === source && link.target === target))
-    return "连线重复";
-  const pending = [target];
-  const seen = new Set<string>();
-  while (pending.length) {
-    const node = pending.pop()!;
-    if (node === source) return "连线会形成循环，已取消";
-    if (seen.has(node)) continue;
-    seen.add(node);
-    for (const link of links)
-      if (link.source === node) pending.push(link.target);
+  return connectionValidator(links)(candidate);
+}
+
+// Reuse the adjacency index while the user drags a connector across handles.
+export function connectionValidator(links: Flow["links"]) {
+  const outgoing = new Map<string, Set<string>>();
+  for (const { source, target } of links) {
+    if (!outgoing.has(source)) outgoing.set(source, new Set());
+    outgoing.get(source)!.add(target);
   }
+  return ({ source, target }: Flow["links"][number]) => {
+    if (source === target) return "不能将节点连接到自身";
+    if (outgoing.get(source)?.has(target)) return "连线重复";
+    const pending = [target];
+    const seen = new Set<string>();
+    while (pending.length) {
+      const node = pending.pop()!;
+      if (node === source) return "连线会形成循环，已取消";
+      if (seen.has(node)) continue;
+      seen.add(node);
+      for (const next of outgoing.get(node) ?? []) pending.push(next);
+    }
+  };
 }
 
 export function nodeStatus(

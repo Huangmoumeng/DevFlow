@@ -13,7 +13,7 @@ import { toolNames } from "../../shared/tools";
 import { CitationView, type SelectedFile } from "../repository";
 import { PatchButton } from "../patch";
 import { ProjectExport } from "../project-export";
-import { RoundResults } from "../feedback";
+import { RoundResults } from "../round-results";
 import { statusLabels } from "./status-labels";
 
 function Usage({

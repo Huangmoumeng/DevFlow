@@ -1,4 +1,11 @@
-import { lazy, Suspense, useEffect, useMemo, useState } from "react";
+import {
+  lazy,
+  Suspense,
+  useCallback,
+  useEffect,
+  useMemo,
+  useState,
+} from "react";
 import { ReactFlowProvider } from "@xyflow/react";
 import {
   CircleStop,
@@ -16,6 +23,7 @@ import {
 import { validateGraph } from "../../shared/flow";
 import { getDraft, logout, getModels, saveDraft } from "../api";
 import { useRepositorySelection } from "../repository";
+import { LazyBoundary } from "../lazy-boundary";
 import { useWorkflowEditor, signature } from "./use-workflow-editor";
 import { useHistory } from "./use-history";
 import { useStudioModels } from "./use-studio-models";
@@ -48,15 +56,35 @@ const LazyNodeMenu = lazy(() =>
   import("../node-menu").then(({ NodeMenu }) => ({ default: NodeMenu })),
 );
 
-function StudioWorkspace() {
+async function loadWorkspace() {
+  const [draft, catalog, watched] = await Promise.all([
+    getDraft(),
+    getModels(),
+    findWatchedRun().then(
+      (run) => ({ run }),
+      (error) => ({ error }),
+    ),
+  ]);
+  return { draft, catalog, watched };
+}
+type Workspace = Awaited<ReturnType<typeof loadWorkspace>>;
+
+function message(error: unknown) {
+  return error instanceof Error && !(error instanceof TypeError)
+    ? error.message
+    : "无法连接后端，请确认 API 已启动后刷新";
+}
+
+function StudioWorkspace({ initial }: { initial: Workspace }) {
   const [notice, say] = useState("");
   const [benchmarkOpen, setBenchmarkOpen] = useState(false);
   const [tab, setTab] = useState<StudioTab>("config");
 
   const repository = useRepositorySelection();
   const { selection } = repository;
-  const models = useStudioModels();
-  const { mode, catalog, settings } = models;
+  const mode = initial.draft.mode;
+  const models = useStudioModels(initial.catalog);
+  const { catalog, settings, open } = models;
   const pages = useHistory();
   const { paging } = pages;
   const session = useRunSession({
@@ -70,42 +98,40 @@ function StudioWorkspace() {
     },
   });
   const { busy, subscription, events, snapshot } = session;
-  const locked = busy || repository.reading || mode === "loading" || !!settings;
+  const locked = busy || repository.reading || !!settings;
+  const configure = useCallback(() => setTab("config"), []);
   const editor = useWorkflowEditor({
+    initial: initial.draft.flow,
     locked,
     say,
-    configure: () => setTab("config"),
+    configure,
     resetRun: session.reset,
   });
   const { flow, current, menu } = editor;
-  const picker = models.pickerFor(locked, editor.chooseModel);
-  const snapshotKey = useMemo(() => signature(snapshot), [snapshot]);
-  const matchesCanvas = snapshotKey === editor.fingerprint;
+  const picker = useMemo(
+    () => ({
+      catalog,
+      defaultMode: mode,
+      locked,
+      choose: editor.chooseModel,
+      add: open,
+    }),
+    [catalog, mode, locked, editor.chooseModel, open],
+  );
+  const compareSnapshot = busy || tab === "result";
+  const snapshotKey = useMemo(
+    () => (compareSnapshot ? signature(snapshot) : undefined),
+    [compareSnapshot, snapshot],
+  );
+  const matchesCanvas =
+    snapshotKey !== undefined && snapshotKey === editor.fingerprint();
 
   useEffect(() => {
-    let disposed = false;
-    async function initialize() {
-      const [draft, catalog] = await Promise.all([getDraft(), getModels()]);
-      if (disposed) return;
-      models.setCatalog(catalog);
-      editor.load(draft.flow);
-      const watched = await findWatchedRun().finally(() => {
-        if (!disposed) models.setMode(draft.mode);
-      });
-      if (!disposed && watched) await session.attach(watched);
-    }
-    initialize().catch((error) => {
-      if (!disposed)
-        say(
-          error instanceof TypeError
-            ? "无法连接后端，请确认 API 已启动后刷新"
-            : error.message,
-        );
-    });
-    return () => {
-      disposed = true;
-    };
-  }, []);
+    const { watched } = initial;
+    if ("error" in watched) say(message(watched.error));
+    else if (watched.run)
+      session.attach(watched.run).catch((error) => say(message(error)));
+  }, [initial]);
   async function perform(action: () => Promise<void>) {
     say("");
     try {
@@ -229,42 +255,50 @@ function StudioWorkspace() {
           say={say}
         >
           {(tab === "result" || busy || events.length > 0) && (
-            <Suspense fallback={<p>正在加载运行结果…</p>}>
-              <LazyRunPanel
-                session={session}
-                matchesCanvas={matchesCanvas}
-                mode={mode}
-                catalog={catalog}
-                files={selection.files}
-                locked={locked}
-                run={run}
-              />
-            </Suspense>
+            <LazyBoundary onDismiss={() => setTab("config")}>
+              <Suspense fallback={<p>正在加载运行结果…</p>}>
+                <LazyRunPanel
+                  session={session}
+                  matchesCanvas={matchesCanvas}
+                  mode={mode}
+                  catalog={catalog}
+                  files={selection.files}
+                  locked={locked}
+                  run={run}
+                />
+              </Suspense>
+            </LazyBoundary>
           )}
         </StudioSidebar>
       </div>
       {settings && (
-        <Suspense fallback={null}>
-          <LazyModelSettings
-            catalog={catalog}
-            steps={flow.steps}
-            target={flow.steps.find((s) => s.id === settings.nodeId)}
-            close={models.close}
-            onChange={(next, id) => models.update(next, editor.chooseModel, id)}
-          />
-        </Suspense>
+        <LazyBoundary onDismiss={models.close}>
+          <Suspense fallback={null}>
+            <LazyModelSettings
+              catalog={catalog}
+              steps={flow.steps}
+              target={flow.steps.find((s) => s.id === settings.nodeId)}
+              close={models.close}
+              onChange={(next, id) =>
+                models.update(next, editor.chooseModel, id)
+              }
+            />
+          </Suspense>
+        </LazyBoundary>
       )}
       {menu && current && menu.id === current.id && !locked && (
-        <Suspense fallback={null}>
-          <LazyNodeMenu
-            point={menu}
-            node={current}
-            flow={flow}
-            close={editor.closeMenu}
-            remove={editor.removeCurrent}
-            apply={editor.replaceNode}
-          />
-        </Suspense>
+        <LazyBoundary onDismiss={editor.closeMenu}>
+          <Suspense fallback={null}>
+            <LazyNodeMenu
+              point={menu}
+              node={current}
+              flow={flow}
+              close={editor.closeMenu}
+              remove={editor.removeCurrent}
+              apply={editor.replaceNode}
+            />
+          </Suspense>
+        </LazyBoundary>
       )}
       {notice && editor.canUndo(notice) ? (
         <div className="toast edit-toast">
@@ -283,34 +317,70 @@ function StudioWorkspace() {
         )
       )}
       {pages.page && (
-        <Suspense fallback={<p className="toast">正在加载运行历史…</p>}>
-          <LazyHistoryDialog
-            pages={pages}
-            flow={flow}
-            mode={mode}
-            catalog={catalog}
-            files={selection.files}
-            locked={locked}
-            run={run}
-            perform={perform}
-          />
-        </Suspense>
+        <LazyBoundary onDismiss={pages.close}>
+          <Suspense fallback={<p className="toast">正在加载运行历史…</p>}>
+            <LazyHistoryDialog
+              pages={pages}
+              flow={flow}
+              mode={mode}
+              catalog={catalog}
+              files={selection.files}
+              locked={locked}
+              run={run}
+              perform={perform}
+            />
+          </Suspense>
+        </LazyBoundary>
       )}
       {benchmarkOpen && (
-        <Suspense fallback={<p className="toast">正在加载评测中心…</p>}>
-          <LazyBenchmarkCenter close={() => setBenchmarkOpen(false)} />
-        </Suspense>
+        <LazyBoundary onDismiss={() => setBenchmarkOpen(false)}>
+          <Suspense fallback={<p className="toast">正在加载评测中心…</p>}>
+            <LazyBenchmarkCenter close={() => setBenchmarkOpen(false)} />
+          </Suspense>
+        </LazyBoundary>
       )}
     </main>
   );
 }
 
 export function Studio() {
+  // Mount React Flow once with the actual draft, including custom node IDs.
+  const [initial, setInitial] = useState<Workspace>();
+  const [error, setError] = useState("");
+  useEffect(() => {
+    let disposed = false;
+    loadWorkspace().then(
+      (data) => {
+        if (!disposed) setInitial(data);
+      },
+      (cause) => {
+        if (!disposed) setError(message(cause));
+      },
+    );
+    return () => {
+      disposed = true;
+    };
+  }, []);
+  if (!initial)
+    return (
+      <main>
+        <div className="auth-panel">
+          {error ? (
+            <>
+              <p role="alert">{error}</p>
+              <button onClick={() => window.location.reload()}>
+                重新加载页面
+              </button>
+            </>
+          ) : (
+            "正在加载工作台…"
+          )}
+        </div>
+      </main>
+    );
   return (
     <ReactFlowProvider>
-      <Suspense fallback={<p className="auth-panel">正在加载工作台…</p>}>
-        <StudioWorkspace />
-      </Suspense>
+      <StudioWorkspace initial={initial} />
     </ReactFlowProvider>
   );
 }

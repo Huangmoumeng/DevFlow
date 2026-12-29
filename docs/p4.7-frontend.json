@@ -1,0 +1,326 @@
+{
+  "date": "2026-12-29",
+  "base": "c434ce657eb3064a67d0f479c40d683ca2083b21",
+  "builds": {
+    "previous": {
+      "source": "c434ce6",
+      "sha256": {
+        "index-DBEyycCj.js": "1d78fe0ca74a1759e749eb85e3cd35b658a6ed546ad80714c40808e3cd21832d",
+        "studio-shell-DWvyKu_u.js": "9b630cfc4cd8c678940959dbdd0768bc0c33d9b155a0365c4d6612ce9eb99a23"
+      }
+    },
+    "current": {
+      "source": "P4.7 worktree",
+      "sha256": {
+        "index-DwQij2M-.js": "73dd7fbef2fe00f2bcd526d8c6eec806ec85a9e5bfa21e63bd7be4e294ded9ba",
+        "studio-shell-9pIwpKPb.js": "ec5995d3a59ab8d4134bba2d80c7a75690eac88ddb7d3fbc7233185f3116ada1"
+      }
+    }
+  },
+  "environment": {
+    "node": "v24.17.0",
+    "platform": "win32-x64",
+    "browser": "159.0.4402.55",
+    "channel": "msedge",
+    "viewport": {
+      "width": 1360,
+      "height": 840
+    }
+  },
+  "rounds": [
+    {
+      "label": "previous",
+      "startup": {
+        "entryBytes": 226499,
+        "jsFiles": 2,
+        "jsBytes": 694316,
+        "gzipBytes": 228602,
+        "readyMs": [
+          497.4,
+          511.3,
+          510.7,
+          497.5,
+          507.6
+        ],
+        "medianReadyMs": 507.6
+      },
+      "canvas": [
+        {
+          "nodes": 50,
+          "edges": 49,
+          "frames": 99,
+          "changes": 60,
+          "durationMs": 618.2,
+          "changesPerSec": 97.06,
+          "rafFps": 160.14,
+          "p95FrameMs": 6.3
+        },
+        {
+          "nodes": 100,
+          "edges": 99,
+          "frames": 173,
+          "changes": 60,
+          "durationMs": 1102.8,
+          "changesPerSec": 54.41,
+          "rafFps": 156.87,
+          "p95FrameMs": 6.3
+        },
+        {
+          "nodes": 200,
+          "edges": 199,
+          "frames": 205,
+          "changes": 60,
+          "durationMs": 1921.1,
+          "changesPerSec": 31.23,
+          "rafFps": 106.71,
+          "p95FrameMs": 24.1
+        }
+      ]
+    },
+    {
+      "label": "current",
+      "startup": {
+        "entryBytes": 226877,
+        "jsFiles": 2,
+        "jsBytes": 664042,
+        "gzipBytes": 216951,
+        "readyMs": [
+          270.2,
+          228.3,
+          248.4,
+          253.8,
+          261.4
+        ],
+        "medianReadyMs": 253.8
+      },
+      "canvas": [
+        {
+          "nodes": 50,
+          "edges": 49,
+          "frames": 76,
+          "changes": 60,
+          "durationMs": 484.7,
+          "changesPerSec": 123.79,
+          "rafFps": 156.8,
+          "p95FrameMs": 6.3
+        },
+        {
+          "nodes": 100,
+          "edges": 99,
+          "frames": 99,
+          "changes": 60,
+          "durationMs": 600,
+          "changesPerSec": 100,
+          "rafFps": 165,
+          "p95FrameMs": 6.2
+        },
+        {
+          "nodes": 200,
+          "edges": 199,
+          "frames": 144,
+          "changes": 60,
+          "durationMs": 902.9,
+          "changesPerSec": 66.45,
+          "rafFps": 159.49,
+          "p95FrameMs": 6.2
+        }
+      ]
+    },
+    {
+      "label": "previous",
+      "startup": {
+        "entryBytes": 226499,
+        "jsFiles": 2,
+        "jsBytes": 694316,
+        "gzipBytes": 228602,
+        "readyMs": [
+          515.4,
+          537,
+          541.6,
+          544.8,
+          548.3
+        ],
+        "medianReadyMs": 541.6
+      },
+      "canvas": [
+        {
+          "nodes": 50,
+          "edges": 49,
+          "frames": 128,
+          "changes": 60,
+          "durationMs": 800,
+          "changesPerSec": 75,
+          "rafFps": 160,
+          "p95FrameMs": 6.2
+        },
+        {
+          "nodes": 100,
+          "edges": 99,
+          "frames": 194,
+          "changes": 60,
+          "durationMs": 1236.3,
+          "changesPerSec": 48.53,
+          "rafFps": 156.92,
+          "p95FrameMs": 6.3
+        },
+        {
+          "nodes": 200,
+          "edges": 199,
+          "frames": 220,
+          "changes": 60,
+          "durationMs": 2284.7,
+          "changesPerSec": 26.26,
+          "rafFps": 96.29,
+          "p95FrameMs": 24.3
+        }
+      ]
+    },
+    {
+      "label": "current",
+      "startup": {
+        "entryBytes": 226877,
+        "jsFiles": 2,
+        "jsBytes": 664042,
+        "gzipBytes": 216951,
+        "readyMs": [
+          388.8,
+          360.6,
+          328,
+          340.7,
+          330.1
+        ],
+        "medianReadyMs": 340.7
+      },
+      "canvas": [
+        {
+          "nodes": 50,
+          "edges": 49,
+          "frames": 84,
+          "changes": 60,
+          "durationMs": 569.6,
+          "changesPerSec": 105.34,
+          "rafFps": 147.47,
+          "p95FrameMs": 6.4
+        },
+        {
+          "nodes": 100,
+          "edges": 99,
+          "frames": 95,
+          "changes": 59,
+          "durationMs": 587.7,
+          "changesPerSec": 100.39,
+          "rafFps": 161.65,
+          "p95FrameMs": 6.2
+        },
+        {
+          "nodes": 200,
+          "edges": 199,
+          "frames": 190,
+          "changes": 60,
+          "durationMs": 1327.3,
+          "changesPerSec": 45.2,
+          "rafFps": 143.15,
+          "p95FrameMs": 12.1
+        }
+      ]
+    },
+    {
+      "label": "previous",
+      "startup": {
+        "entryBytes": 226499,
+        "jsFiles": 2,
+        "jsBytes": 694316,
+        "gzipBytes": 228602,
+        "readyMs": [
+          589.3,
+          619.5,
+          667.5,
+          561,
+          564.6
+        ],
+        "medianReadyMs": 589.3
+      },
+      "canvas": [
+        {
+          "nodes": 50,
+          "edges": 49,
+          "frames": 170,
+          "changes": 60,
+          "durationMs": 1120.9,
+          "changesPerSec": 53.53,
+          "rafFps": 151.66,
+          "p95FrameMs": 6.3
+        },
+        {
+          "nodes": 100,
+          "edges": 99,
+          "frames": 196,
+          "changes": 60,
+          "durationMs": 1363.7,
+          "changesPerSec": 44,
+          "rafFps": 143.73,
+          "p95FrameMs": 12.2
+        },
+        {
+          "nodes": 200,
+          "edges": 199,
+          "frames": 234,
+          "changes": 60,
+          "durationMs": 2551.2,
+          "changesPerSec": 23.52,
+          "rafFps": 91.72,
+          "p95FrameMs": 30.4
+        }
+      ]
+    },
+    {
+      "label": "current",
+      "startup": {
+        "entryBytes": 226877,
+        "jsFiles": 2,
+        "jsBytes": 664042,
+        "gzipBytes": 216951,
+        "readyMs": [
+          387.5,
+          342.4,
+          488.3,
+          453.6,
+          487.2
+        ],
+        "medianReadyMs": 453.6
+      },
+      "canvas": [
+        {
+          "nodes": 50,
+          "edges": 49,
+          "frames": 174,
+          "changes": 60,
+          "durationMs": 1218.1,
+          "changesPerSec": 49.26,
+          "rafFps": 142.85,
+          "p95FrameMs": 6.2
+        },
+        {
+          "nodes": 100,
+          "edges": 99,
+          "frames": 157,
+          "changes": 60,
+          "durationMs": 951.5,
+          "changesPerSec": 63.06,
+          "rafFps": 165,
+          "p95FrameMs": 6.2
+        },
+        {
+          "nodes": 200,
+          "edges": 199,
+          "frames": 198,
+          "changes": 60,
+          "durationMs": 1399.9,
+          "changesPerSec": 42.86,
+          "rafFps": 141.44,
+          "p95FrameMs": 12.2
+        }
+      ]
+    }
+  ]
+}
