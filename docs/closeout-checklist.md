@@ -138,6 +138,7 @@ npm start
 | 标签 | 附注标签 `v0.9.0`（`3ff1a56`）仍指向 `6cd29da`，未移动 |
 
 - 首次尝试（attempt 1）中 `verification` 与 `smoke` 通过，`sandbox` 在「Exercise real type failure, repair and browser smoke」失败，耗时约 181 秒；对同一提交重跑失败任务后通过。重跑前代码没有改动，该步骤属于已知的不稳定项，这里按事实记录，不当作一次通过。
+- 同一批的第二条文档提交 `58caace`（补本节记录与 README 行数校准）在第 1 次尝试即三项全绿：[run 52585623187](https://github.com/Huangmoumeng/DevFlow/actions/runs/52585623187)。此后仅文档的小改动不再逐条登记，以 Actions 列表为准。
 - 推送前用 `git diff --check`、`git status --short` 确认只有文档变更，没有 `.env`、数据库、构建产物或数据目录。
 - 本次不创建新标签、不移动 `v0.9.0`、不修改 Release。
 
