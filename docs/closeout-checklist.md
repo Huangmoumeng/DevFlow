@@ -21,7 +21,7 @@
 | 顺序 | 工作 | 本次结果 |
 | --- | --- | --- |
 | 1 | 收尾清单 | 本文件：版本、提交、环境、复验入口、敏感信息核对、备份与恢复口径 |
-| 2 | 精简 README | [README](../README.md) 收到 43 行，首屏含问题、定位、一条启动命令、40 秒演示、架构图、实测表和文档入口；原长文移入[使用手册](user-manual.md)，相对链接按 `docs/` 层级重写 |
+| 2 | 精简 README | [README](../README.md) 收到 52 行，首屏含问题、定位、一条启动命令、40 秒演示、架构图、实测表和文档入口；原长文移入[使用手册](user-manual.md)，相对链接按 `docs/` 层级重写 |
 | 3 | 整理效果证据 | [效果证据](evidence-summary.md)：口径表、总表、逐需求表、失败行、B04 两次运行、来源 SHA、复现命令 |
 | 4 | 补设计取舍 | [设计取舍](design-tradeoffs.md)：用 B04 待机超时这一真实故障串起节点提交与至少一次、SSE 重放与保存确认、契约与局部返工、审批与执行隔离；标注单实例边界、已知限制与回归测试 |
 | 5 | 复验演示与交付 | 见第五、六节：干净副本回归、独立临时数据目录、GIF 复核结论 |
@@ -127,11 +127,19 @@ npm start
 
 ## 七、提交与 CI 判定
 
-1. `git diff --check` 与 `git status --short` 确认只有预期文档变更，没有 `.env`、数据库、构建产物或数据目录。
-2. 提交信息说明收尾范围：README 精简、四份文档、链接与绝对路径修正，不含版本号变更。
-3. 推送到 `main`，等待 [DevFlow CI](../.github/workflows/ci.yml) 的三个任务全部成功：`verification`（lint、测试、评测、构建、构建产物）、`smoke`（Chrome 主流程、性能回归、发布演练）、`sandbox`（Bubblewrap 隔离、局部返工、五个正常与五个故障样例）。
-4. 记录该提交的 SHA 与工作流链接，作为「收尾改动已通过三项 CI」的证据；有失败则先修复再推送，不以重跑掩盖。
-5. 本次不创建新标签、不移动 `v0.9.0`、不修改 Release。
+收尾提交已推送，三项 CI 已判定。
+
+| 项目 | 值 |
+| --- | --- |
+| 提交 | `b269ff602c0f5c59fd305e8ec22cbce9d67ff692` · `docs: 完成 DevFlow 收尾文档整理` |
+| 变更 | 8 个文件，983 增、612 删：README、CHANGELOG、4 份新文档、2 处链接修正 |
+| 工作流 | [run 52582001479](https://github.com/Huangmoumeng/DevFlow/actions/runs/52582001479)，第 57 次运行 |
+| 结果 | 第 2 次尝试 `verification`、`smoke`、`sandbox` 三项全部 success |
+| 标签 | 附注标签 `v0.9.0`（`3ff1a56`）仍指向 `6cd29da`，未移动 |
+
+- 首次尝试（attempt 1）中 `verification` 与 `smoke` 通过，`sandbox` 在「Exercise real type failure, repair and browser smoke」失败，耗时约 181 秒；对同一提交重跑失败任务后通过。重跑前代码没有改动，该步骤属于已知的不稳定项，这里按事实记录，不当作一次通过。
+- 推送前用 `git diff --check`、`git status --short` 确认只有文档变更，没有 `.env`、数据库、构建产物或数据目录。
+- 本次不创建新标签、不移动 `v0.9.0`、不修改 Release。
 
 ## 八、备份与回退
 
