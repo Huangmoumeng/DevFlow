@@ -619,6 +619,8 @@ npm run eval -- --from "$evalDir/live-static.json" --adjudications static-decisi
 
 [P4.7 工作台性能与按需加载](docs/p4.7-acceptance.md)记录登录后实际请求的 JS、功能加载失败时的草稿保护，以及 50、100、200 节点的拖动对照。运行 `npm run test:p4.7` 可复验当前版本，清单内另有新旧构建交替测试命令。
 
+[P4 自动修复闭环补强](docs/p4-repair-acceptance.md)记录类型错误、缺失导入、接口字段错误的定向返工，重复诊断终止和历史检查点分叉恢复。运行清单中的 stub 命令可复验。
+
 推送到 `main` 或提交拉取请求时，[DevFlow CI](.github/workflows/ci.yml) 在 Ubuntu 和 Node.js 24 上并行运行三项任务。`verification` 运行自动化测试、离线评测、构建及构建产物测试。`smoke` 使用 Chrome 验证浏览器流程。`sandbox` 在 Bubblewrap 中检查局部返工及 Chromium 冒烟，再验证五个正常项目和五个业务故障样例。三项任务均无需真实模型密钥。
 
 - `npm run test:dist` 在构建后用临时目录和随机端口验证跨目录启动、静态资源、API、数据库、运行历史和编译后的沙箱线程。另一个测试强制终止运行中的服务，重启后通过续跑接口验证已提交的节点不会再发起调用。

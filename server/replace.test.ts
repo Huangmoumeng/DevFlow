@@ -51,7 +51,10 @@ for (const pass of [true, false]) {
             if (step.role === "condition")
               return JSON.stringify({
                 passed: pass,
-                feedback: "check form",
+                // Each failed revision represents a new diagnostic. A truly
+                // repeated diagnostic is covered by runtime.test and must
+                // terminate the repair loop early.
+                feedback: "check form " + (ctx?.round ?? 1),
                 targets: pass ? [] : [active],
               });
             if (step.format)

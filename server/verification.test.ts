@@ -16,7 +16,7 @@ const success: Verification = {
   ms: 6,
 };
 const obsolete = "frontend/src/obsolete.ts";
-function setup() {
+function setup(expected = /TS2322/) {
   const flow = buildProject("files", "test");
   flow.execution!.verifyProject = true;
   const events: RunEvent[] = [
@@ -45,15 +45,14 @@ function setup() {
         });
       if (c?.round === 2) {
         if (step.role === "web") {
-          assert.match(c.feedback!, /TS2322/);
+          assert.match(c.feedback!, expected);
           return JSON.stringify({
             summary: "移除废弃模块",
             files: [],
             deleted: [obsolete],
           });
         } else {
-          assert.match(c.feedback!, /TS2304/);
-          assert.doesNotMatch(c.feedback!, /TS2322/);
+          assert.match(c.feedback!, expected);
         }
       }
       return JSON.stringify(bundle);
@@ -113,7 +112,7 @@ const failure: Verification = {
   ms: 5,
 };
 test("backend diagnostics do not regenerate the frontend", async () => {
-  const { calls, run, events } = setup();
+  const { calls, run, events } = setup(/TS2304/);
   let first = true;
   await run(async () => {
     if (!first) return success;
@@ -130,6 +129,39 @@ test("backend diagnostics do not regenerate the frontend", async () => {
   assert.equal(calls.filter((c) => c === "web").length, 1);
   assert.equal(calls.filter((c) => c === "api").length, 2);
 });
+
+test("three injected diagnostics target only the responsible file writer", async () => {
+  const cases = [
+    { stage: "frontend" as const, error: "TS2322 类型错误", target: "n2" },
+    { stage: "backend" as const, error: "TS2304 缺失导入", target: "n3" },
+    {
+      stage: "frontend" as const,
+      error: "TS2339 契约字段不存在",
+      target: "n2",
+    },
+  ];
+  for (const scenario of cases) {
+    const { events, run } = setup(new RegExp(scenario.error.split(" ")[0]));
+    let first = true;
+    await run(async () => {
+      if (!first) return success;
+      first = false;
+      return {
+        checks: checkNames.slice(0, 2).map((stage) => ({
+          stage,
+          ms: 1,
+          ...(stage === scenario.stage ? { error: scenario.error } : {}),
+        })),
+        ms: 2,
+      };
+    });
+    assert.deepEqual(
+      events.find((event) => event.decision)?.decision?.targets,
+      [scenario.target],
+    );
+    assert.equal(events.filter((event) => event.type === "verified").length, 2);
+  }
+});
 test("target only failed file writer, recheck before model review", () =>
   rework(async (files) => (files[obsolete] ? failure : success)));
 test("verification unavailable stops without rewriting files; resume rechecks", async () => {
@@ -141,6 +173,7 @@ test("verification unavailable stops without rewriting files; resume rechecks", 
 });
 test("failure after bounded repair cannot be overruled by model", async () => {
   const { flow, events, calls, run } = setup();
+  flow.steps.find((step) => step.role === "condition")!.maxRevisions = 0;
   await run(async () => failure);
   assert.equal(calls.includes("condition"), false);
   assert.equal(assembleProject(flow, events, "fail").execution, "failed");

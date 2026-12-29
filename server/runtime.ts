@@ -48,6 +48,22 @@ export type AgentContext = {
   feedback?: string;
   candidates?: Record<string, string>;
 };
+
+function repairFingerprint(event: RunEvent) {
+  const decision = event.decision;
+  if (!decision || decision.passed) return;
+  const checks =
+    event.verification?.checks
+      .filter((check) => check.error)
+      .map((check) => [check.stage, check.error])
+      .sort((a, b) => JSON.stringify(a).localeCompare(JSON.stringify(b))) ?? [];
+  return JSON.stringify({
+    checks,
+    targets: [...(decision.targets ?? [])].sort(),
+    parts: [...(decision.parts ?? [])].sort((a, b) => a - b),
+    feedback: checks.length ? undefined : decision.feedback.trim(),
+  });
+}
 type Outputs = Record<string, RunEvent>;
 const state = Annotation.Root({
   results: Annotation<Outputs>({
@@ -456,6 +472,9 @@ export async function execute(
     // versions to other graph tasks only once the bounded loop has settled.
     const changes: Outputs = {};
     let decision = await invoke(step, results);
+    const repairFingerprints = new Set<string>();
+    const initialFingerprint = repairFingerprint(decision);
+    if (initialFingerprint) repairFingerprints.add(initialFingerprint);
     for (
       let i = 1;
       i <= (step.maxRevisions ?? 0) && decision.decision?.passed === false;
@@ -485,6 +504,10 @@ export async function execute(
         i + 1,
         feedback,
       );
+      const fingerprint = repairFingerprint(decision);
+      if (fingerprint && repairFingerprints.has(fingerprint))
+        throw new ExecutionFailure("repair_loop", step.id);
+      if (fingerprint) repairFingerprints.add(fingerprint);
     }
     return { results: { ...changes, [step.id]: decision } };
   }

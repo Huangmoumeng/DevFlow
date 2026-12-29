@@ -16,6 +16,8 @@ const messages = {
   sandbox_error: "沙箱执行失败，请检查同步脚本、返回值及内存用量",
   invalid_output:
     "结构化输出不符合约定，请检查 JSON 字段、反馈与目标节点后重试",
+  repair_loop:
+    "自动返工检测到重复错误，已停止继续调用模型。请修改需求、节点配置或使用历史版本恢复",
   cancelled: "运行已取消",
   checkpoint_failed: "节点进度保存失败，请检查数据库后从历史续跑",
   timeout: "单次模型调用超时，请检查模型响应速度或调高单次时限",

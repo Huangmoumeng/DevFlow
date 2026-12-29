@@ -103,7 +103,11 @@ test("a failing gate is bounded, skips the opposite arm, and joins only the sele
           joined = inputs;
           visible = Object.keys(ctx!.ancestors!).sort();
         }
-        if (s.role === "condition") return decision(false);
+        if (s.role === "condition")
+          return JSON.stringify({
+            passed: false,
+            feedback: "align fields " + (ctx?.round ?? 1),
+          });
         return s.format ? artifact : s.id;
       },
     );
@@ -257,6 +261,30 @@ test("cancelling at a repair event prevents a second model request", async () =>
     ),
   );
   assert.equal(calls, 1);
+});
+
+test("repeated repair diagnostics stop before the configured revision limit", async () => {
+  const calls: string[] = [];
+  await assert.rejects(
+    simulate(
+      template(3),
+      async (step, _task, _upstream, _signal, _metrics, context) => {
+        calls.push(step.id + ":" + (context?.round ?? 1));
+        if (step.format) return artifact;
+        if (step.role === "condition") return decision(false, ["n2"]);
+        return step.id;
+      },
+    ),
+    { code: "repair_loop", nodeId: "n4" },
+  );
+  assert.deepEqual(
+    calls.filter((call) => call.startsWith("n4:")),
+    ["n4:1", "n4:2"],
+  );
+  assert.equal(
+    calls.some((call) => call.startsWith("n5:")),
+    false,
+  );
 });
 
 test("invalid exits, unmanaged revisions and fan-out on a revised input are rejected", () => {
