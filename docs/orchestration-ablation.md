@@ -85,3 +85,5 @@ npm run bench:ablation -- <编排实验ID> <单次调用实验ID>
 | 模型 | `deepseek-v4.1-flash-1017`，定价 ¥2/¥8 每百万 Token |
 
 实验产物在数据目录的 `benchmarks/<实验ID>/` 下，含 `summary.json`、`results.jsonl`、`report.md`。费用按实际用量与固定费率估算，未使用缓存折扣。
+
+本页代码的提交 `dda20e9` 触发 [run 52594384014](https://github.com/Huangmoumeng/DevFlow/actions/runs/52594384014)，`verification`、`smoke`、`sandbox` 三项在第 1 次尝试全部通过。
