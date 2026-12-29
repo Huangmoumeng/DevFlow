@@ -19,10 +19,12 @@ jobs:
           node-version: 24
           cache: npm
       - run: npm ci
+      - run: npm run lint
       - run: npm test
       - run: npm run eval
       - run: npm run eval -- --compare static
       - run: npm run build
+      - run: node scripts/frontend-build.test.mjs
       - run: npm run test:dist
 
   smoke:
@@ -39,6 +41,7 @@ jobs:
       - run: google-chrome --version
       - run: npm ci
       - run: npm run build
+      - run: node scripts/frontend-performance.test.mjs
       - run: npm run smoke
       - name: Check login, checkpoint recovery and account isolation with local stubs
         run: npm run test:release

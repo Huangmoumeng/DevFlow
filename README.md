@@ -1,7 +1,7 @@
 # DevFlow
 
 [![DevFlow CI](https://github.com/Huangmoumeng/DevFlow/actions/workflows/ci.yml/badge.svg?branch=main)](https://github.com/Huangmoumeng/DevFlow/actions/workflows/ci.yml)
-[![版本 v0.8.0](https://img.shields.io/badge/release-v0.8.0-126b59)](https://github.com/Huangmoumeng/DevFlow/releases/tag/v0.8.0)
+[![版本 v0.9.0](https://img.shields.io/badge/release-v0.9.0-126b59)](https://github.com/Huangmoumeng/DevFlow/releases/tag/v0.9.0)
 [![License MIT](https://img.shields.io/badge/license-MIT-blue.svg)](LICENSE)
 
 **DevFlow 是基于 LangGraph 的多角色工作流编排器。** 在本地用 React Flow 连接角色，按依赖并行执行。代码审查结果可定位到源码行，核对差异后即可导出补丁。断线后自动补齐进度，失败后可从 SQLite 检查点继续。
@@ -14,7 +14,7 @@ docker compose up -d --build --wait
 
 打开 [工作台](http://127.0.0.1:4721/)，点击「运行工作流」。默认仅本机访问，Compose 会读取已有的 `.env` 和宿主机环境变量。共享演示前请先配置登录，见[单实例部署与恢复](docs/deployment.md)。
 
-[40 秒演示与验收记录](docs/p3.6-acceptance.md) · [分档压测](docs/p3.4-acceptance.md) · [运行指标](docs/p3.5-acceptance.md) · [版本记录](CHANGELOG.md) · [最新正式版](https://github.com/Huangmoumeng/DevFlow/releases/latest)
+[40 秒演示与验收记录](docs/p3.6-acceptance.md) · [分档压测](docs/p3.4-acceptance.md) · [运行指标](docs/p3.5-acceptance.md) · [工程规范](docs/engineering-standards.md) · [架构说明](docs/architecture.md) · [P4.8 发布验收](docs/p4.8-acceptance.md) · [版本记录](CHANGELOG.md) · [最新正式版](https://github.com/Huangmoumeng/DevFlow/releases/latest)
 
 ![DevFlow 登录后执行四节点流程，交叉审查失败后复用三个已完成节点，查看评测并退出](docs/devflow-demo.gif)
 
@@ -481,7 +481,7 @@ data: {"type":"start","id":"n1","runId":"f47ac10b-58cc-4372-a567-0e02b2c3d479","
 
 终态仅用于确认，每次执行的历史事件以 `finish`、`pause` 或 `error` 结束。前端收到 `finish` 后等待 `saved`，收到 `pause` 后等待 `paused`。若提前断流，请先查看历史再决定是否重试，避免重复调用模型。
 
-本地单用户版，无账号鉴权，不要直接暴露到公网。工作流至少保留 1 个节点，所有无上游的节点都会运行。每次只执行一个工作流，最多同时执行 4 个节点，可同时订阅多个页面。执行时限见[统一要求与超时设置](#给模板统一指定需求和时限)，断开连接只移除对应订阅。SQLite 在数据目录的 `devflow.sqlite` 明文保存草稿、检查点及运行记录。数据库、环境文件和构建产物均已忽略。
+默认关闭登录并共享本地工作区。多人使用前请按[部署手册](docs/deployment.md)配置账号，避免直接暴露到公网。工作流至少保留 1 个节点，所有无上游的节点都会运行。单实例每次只执行一个工作流，最多同时执行 4 个节点，可同时订阅多个页面。执行时限见[统一要求与超时设置](#给模板统一指定需求和时限)，断开连接只移除对应订阅。SQLite 在数据目录的 `devflow.sqlite` 明文保存草稿、检查点及运行记录。数据库、环境文件和构建产物均已忽略。
 
 ## 独立构建和启动
 
@@ -618,6 +618,8 @@ npm run eval -- --from "$evalDir/live-static.json" --adjudications static-decisi
 [P4.6 前端懒加载错误边界与恢复](docs/p4.6-acceptance.md)记录动态分块加载失败时的固定提示与重新加载入口。单独复验可运行 `npm run test:p4.6`。
 
 [P4.7 工作台性能与按需加载](docs/p4.7-acceptance.md)记录登录后实际请求的 JS、功能加载失败时的草稿保护，以及 50、100、200 节点的拖动对照。运行 `npm run test:p4.7` 可复验当前版本，清单内另有新旧构建交替测试命令。
+
+[P4.8 发布验收](docs/p4.8-acceptance.md)使用 Node.js 24.11 或更新的 24.x。开发时执行 `npm run lint` 检查模块引用和常见代码错误，发布前执行 `npm run test:p4.8` 串联静态检查、默认测试、构建、分块、浏览器故障恢复与发布演练。另见[工程规范](docs/engineering-standards.md)与[架构说明](docs/architecture.md)。
 
 [P4 自动修复闭环补强](docs/p4-repair-acceptance.md)记录类型错误、缺失导入、接口字段错误的定向返工，重复诊断终止和历史检查点分叉恢复。运行清单中的 stub 命令可复验。
 

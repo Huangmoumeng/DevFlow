@@ -1,6 +1,6 @@
 {
   "name": "devflow",
-  "version": "0.8.0",
+  "version": "0.9.0",
   "license": "MIT",
   "description": "DevFlow · 基于 LangGraph 的多角色工作流编排器",
   "scripts": {
@@ -8,6 +8,7 @@
     "dev:api": "tsx watch server/index.ts",
     "dev:web": "vite",
     "check": "tsc --noEmit",
+    "lint": "eslint --max-warnings 0 server shared web benchmark scripts vite.config.ts eslint.config.mjs && node --test scripts/lint.test.mjs",
     "test": "tsx --test server/*.test.ts && npm run eval:handoff",
     "build": "npm run check && vite build && tsc -p tsconfig.server.json",
     "start": "node dist/server/index.js",
@@ -27,6 +28,7 @@
     "test:p4.5": "npm run build && node scripts/frontend-build.test.mjs && npm run smoke",
     "test:p4.6": "npm run build && node scripts/frontend-build.test.mjs && npm run smoke && npm run test:dist",
     "test:p4.7": "npm run build && node --import tsx --test server/canvas.test.ts && node scripts/frontend-build.test.mjs && node scripts/frontend-performance.test.mjs && node scripts/baseline.mjs",
+    "test:p4.8": "npm run lint && npm test && npm run build && node scripts/frontend-build.test.mjs && npm run test:dist && node scripts/frontend-performance.test.mjs && npm run smoke && npm run test:release",
     "baseline": "npm run build && node scripts/baseline.mjs",
     "load:stub": "tsc -p tsconfig.server.json && node scripts/load.mjs",
     "eval": "tsx scripts/eval.mjs",
@@ -56,7 +58,10 @@
     "zod": "^4.6.7"
   },
   "devDependencies": {
+    "@babel/core": "^8.1.9",
+    "@babel/eslint-parser": "^8.1.8",
     "concurrently": "^10.1.0",
+    "eslint": "^10.17.0",
     "playwright-core": "^1.66.1",
     "prettier": "^3.10.3",
     "tsx": "^4.23.16"

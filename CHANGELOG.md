@@ -1,5 +1,14 @@
 # DevFlow 版本记录
 
+## [v0.9.0](https://github.com/Huangmoumeng/DevFlow/releases/tag/v0.9.0) · 2026-12-30
+
+本版覆盖 P4.1 至 P4.8 和自动修复闭环补强。[查看与 v0.8.0 的差异](https://github.com/Huangmoumeng/DevFlow/compare/v0.8.0...v0.9.0)。
+
+- 以 [P4.1 基线](docs/p4.1-acceptance.md)复核多用户分页，拆分工作台状态、组件和[服务端运行链路](docs/p4.4-acceptance.md)。[架构图与时序图](docs/architecture.md)标注检查点、重放和失败恢复边界。
+- [前端按需加载](docs/p4.7-acceptance.md)增加分块上限、加载故障恢复和大画布回归。[自动返工](docs/p4-repair-acceptance.md)识别重复诊断并停止循环。
+- 修复保存失败后无效续跑可能清除事件回放的问题，补充旧版模型数据库的只读兼容和[五需求实测及 B04 补测](docs/benchmark-live-five.md)。
+- [P4.8 发布验收](docs/p4.8-acceptance.md)新增 ESLint、跨层引用检查、版本徽章校验和本地复验命令 `npm run test:p4.8`。开发环境请使用 Node.js 24.11 或更新的 24.x，按锁文件重新安装依赖。
+
 ## [v0.8.0](https://github.com/Huangmoumeng/DevFlow/releases/tag/v0.8.0) · 2026-12-26
 
 本版覆盖 P3.1 至 P3.6，提供单实例部署、账号隔离、运行指标和可复现的浏览器演示。[查看与 v0.7.0 的差异](https://github.com/Huangmoumeng/DevFlow/compare/v0.7.0...v0.8.0)。
